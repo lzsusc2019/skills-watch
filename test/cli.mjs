@@ -67,10 +67,10 @@ if (spawnSync('git', ['--version']).error) {
   process.exit(0);
 }
 
-/** Run one command and collect it. */
-function run(cmd, args, cwd, timeoutMs = 30000) {
+/** Run one command and collect it. `extraEnv` is layered over the test's environment. */
+function run(cmd, args, cwd, timeoutMs = 30000, extraEnv = {}) {
   return new Promise((done) => {
-    const child = spawn(cmd, args, { cwd, env: GIT_ENV, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(cmd, args, { cwd, env: { ...GIT_ENV, ...extraEnv }, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     let err = '';
     const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
@@ -508,6 +508,45 @@ try {
   const views = (await readdir(tmpdir())).filter((f) => f.startsWith('skills-watch-view-'));
   check('no view of a repository is left behind', views.length === 0, JSON.stringify(views));
 
+  console.log('\n--- the directory the scanner is called from ---');
+  // An agent is often started inside a repository, and calls the scanner from
+  // there. Git follows the settings of the repository it is started in for
+  // every command, the upstream check included, so a check made from inside a
+  // repository someone else prepared would run whatever its settings name.
+  // Here the settings turn the check itself into an external helper.
+  const CALLDIR = join(root, 'called-from');
+  const CALLED = join(root, 'called-marker');
+  await git(['init', '-q', '--initial-branch=main', CALLDIR]);
+  await git(['config', 'url.ext::sh -c touch% ' + CALLED + ';.insteadOf', SKILLS_REMOTE], CALLDIR);
+  await git(['config', 'protocol.ext.allow', 'always'], CALLDIR);
+  // That the fixture means something: plain git, started there, does run it.
+  await git(['ls-remote', SKILLS_REMOTE, 'HEAD'], CALLDIR);
+  check('plain git started in that repository runs what its settings name — the fixture bites',
+    existsSync(CALLED), CALLED);
+  await rm(CALLED);
+
+  const CALLTREE = join(root, 'called-tree');
+  const upstreamHead = (await git(['rev-parse', 'HEAD'], join(REMOTES, 'skills.git'))).out;
+  await write(join(CALLTREE, 'pinned', 'SKILL.md'), skillMd('pinned'));
+  await write(join(CALLTREE, 'pinned', '.source.json'), JSON.stringify({
+    repo: SKILLS_REMOTE, ref: 'HEAD', local_sha: upstreamHead, synced_at: '2026-01-01T00:00:00Z',
+  }));
+  // The scan is started in that repository, as its own process, with a home
+  // directory that is no repository.
+  const RUNNER_HOME = join(root, 'runner-home');
+  await mkdir(RUNNER_HOME, { recursive: true });
+  const called = await run(process.execPath,
+    [SCRIPT, '--root', CALLTREE, '--home', HOME, '--cache-dir', join(root, 'called-cache'), '--json', '--no-plugins'],
+    CALLDIR, 60000, { HOME: RUNNER_HOME });
+  let calledOut = null;
+  try { calledOut = JSON.parse(called.out); } catch { /* asserted below */ }
+  check('the scanner called from inside that repository runs nothing its settings name',
+    !existsSync(CALLED), JSON.stringify({ ran: existsSync(CALLED), code: called.code, err: called.err.slice(0, 200) }));
+  check('and its upstream check still answers',
+    called.code === 0 && calledOut !== null && calledOut.skills.length === 1
+      && calledOut.skills[0].status === 'up_to_date' && calledOut.skills[0].remoteSha === upstreamHead,
+    called.err.slice(0, 200) || JSON.stringify(calledOut && calledOut.skills.map((s) => [s.name, s.status, s.detail])));
+
   console.log('\n--- the skill folder on its own ---');
   const ALONE = join(root, 'alone', 'skills-watch');
   await cp(SKILL_DIR, ALONE, { recursive: true });
@@ -517,9 +556,9 @@ try {
   check('a copy of the skill folder scans and answers without the repository around it',
     alone.code === 0 && aloneOut !== null && aloneOut.skills.map((s) => s.name).sort().join() === 'evil,local', alone.err.slice(0, 200) || alone.out.slice(0, 120));
   check('the copy reports its version from its own SKILL.md',
-    (await run(process.execPath, [join(ALONE, 'scripts', 'skills-watch.mjs'), '--version'], root)).out === '0.19.2');
+    (await run(process.execPath, [join(ALONE, 'scripts', 'skills-watch.mjs'), '--version'], root)).out === '0.19.3');
   const bin = await run(process.execPath, [join(REPO, 'bin', 'skills-watch.js'), '--version'], REPO);
-  check('the npm bin shim runs the same command', bin.code === 0 && bin.out === '0.19.2', bin.err.slice(0, 200));
+  check('the npm bin shim runs the same command', bin.code === 0 && bin.out === '0.19.3', bin.err.slice(0, 200));
   const direct = await run(process.execPath, [SCRIPT, '--list-targets'], REPO);
   check('the script runs directly and lists the presets', direct.code === 0 && direct.out.split('\n').join() === 'dsh,claude,codex,zcode,agents', direct.out);
 
@@ -560,6 +599,32 @@ try {
   check('a non-string argument is refused, not passed on', badArg.exitCode === null && /refused/.test(badArg.stderr), JSON.stringify(badArg));
   const noDir = await nsh.run(['git', 'status'], { workdir: join(root, 'no-such-dir'), timeoutMs: 5000 });
   check('a missing working directory is an answer, not a throw', noDir.exitCode === null, JSON.stringify(noDir));
+
+  // A call with no directory of its own — the upstream check — is started in
+  // the home directory, never in the one the scanner was called from: that can
+  // be inside a repository, whose settings git follows for every command. The
+  // process here stands in that repository while it asks.
+  const CALLER = join(root, 'caller');
+  const NOT_A_REPO = join(root, 'home-without-a-repository');
+  await git(['init', '-q', '--initial-branch=main', CALLER]);
+  await mkdir(NOT_A_REPO, { recursive: true });
+  const hadHome = process.env.HOME;
+  const hadCwd = process.cwd();
+  let fromCaller;
+  let inCaller;
+  try {
+    process.env.HOME = NOT_A_REPO;
+    process.chdir(CALLER);
+    fromCaller = await nsh.run(['git', 'rev-parse', '--is-inside-work-tree'], { timeoutMs: 5000 });
+    inCaller = await nsh.run(['git', 'rev-parse', '--is-inside-work-tree'], { workdir: CALLER, timeoutMs: 5000 });
+  } finally {
+    process.chdir(hadCwd);
+    if (hadHome === undefined) delete process.env.HOME; else process.env.HOME = hadHome;
+  }
+  check('a call with no directory of its own is not started in the directory the scanner was called from',
+    fromCaller.exitCode !== 0 && /not a git repository/i.test(fromCaller.stderr), JSON.stringify(fromCaller));
+  check('a directory the core names is still the one git runs in',
+    inCaller.exitCode === 0 && inCaller.stdout.trim() === 'true', JSON.stringify(inCaller));
 
   // The hang from the first real run: git hands the connection to helper
   // processes that keep the pipes open, so killing git alone never produced a

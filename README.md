@@ -2,7 +2,7 @@
 
 # 🛰️ skills-watch
 
-[![Version](https://img.shields.io/badge/version-0.19.2-2ea44f?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.19.3-2ea44f?style=flat-square)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 [![Platforms](https://img.shields.io/badge/platforms-DSH%20·%20Claude%20Code%20·%20Codex%20·%20Agent%20Skills-6f42c1?style=flat-square)](#-安装)
 [![Runtime](https://img.shields.io/badge/runtime-Node.js%2018%2B-339933?style=flat-square&logo=nodedotjs&logoColor=white)](#)
@@ -58,22 +58,22 @@ DSH 也可以装 npm 包：`dsh plugin --profile web add @lzsusc2019/skills-watc
 ## 📄 报告长什么样
 
 ```text
-skills-watch 0.19.2 · checked 12/5/2026, 9:28:21 PM · targets dsh,claude,codex,zcode,agents
-65 skills · 48 managed · 2 behind · 41 up to date · 5 check failed · 17 unmanaged · 19 plugins (46 skills)
+skills-watch 0.19.3 · checked 12/6/2026, 1:40:26 AM · targets dsh,claude,codex,zcode,agents
+65 skills · 48 managed · 24 behind · 17 up to date · 7 check failed · 17 unmanaged · 19 plugins (46 skills)
 
- ⬆ tdd                               behind upstream
-     local 3c41a9e → remote 98d10fa · skills CLI · mattpocock/skills
-     ~/.agents/skills/tdd · read by dsh+codex+agents+claude+zcode
- ✓ deep-research                     up to date
-     98d10fa · skills CLI · samber/cc-skills
+ ⬆ deep-research                     behind upstream
+     local 50a3383 → remote e5d716e · skills CLI · samber/cc-skills
      ~/.agents/skills/deep-research · read by dsh+codex+agents+claude+zcode
+ ✓ autoresearch@zcode-plugins-official v0.1.0  up to date
+     ZCode plugin · zcode/official-plugin/plugins/autoresearch/0.1.0/plugin.zip · matches the local marketplace catalog
+     ~/.zcode/cli/plugins/cache/zcode-plugins-official/autoresearch/0.1.0/skills/autoresearch · read by zcode
  ? find-skills                       check failed
-     skills CLI · vercel-labs/skills · the skills lock entry records no commit — …
+     skills CLI · vercel-labs/skills · the skills lock entry records no commit — reinstall it with `npx skills add` to pin one
      ~/.agents/skills/find-skills · read by dsh+codex+agents
  · imagegen                          unmanaged
      ~/.codex/skills/.system/imagegen · read by codex+zcode
 
-update  skills CLI: npx skills update
+update  Claude Code plugin: /plugin update; skills CLI: npx skills update
 ```
 
 节选。`--json`、`--markdown` 输出对应格式，`--quiet` 只在有 skill 落后时才出声。
@@ -137,7 +137,8 @@ skills-watch hook session-start     print a notice when something is behind (rea
 - **仓库地址和 ref 先过白名单。** 不通过的不进结果，也不回显。
 - **skill 自己带来的记录，只认公共代码托管站。** `.source.json` 和项目级 `.skill-lock.json` 点名的仓库，主机必须在放行名单里（GitHub、GitLab、Bitbucket、Gitee、Codeberg 及其官方的 443 端口 SSH 入口）；别的主机 —— 包括回环和内网地址 —— **一次请求都不发**。放行只能由你来给：`--allow-host` / `allowHosts`。
 - **不在「随技能一起来的仓库」里运行 git。** 仓库自己的配置能让 git 执行程序（`core.fsmonitor`、`filter.*.clean`）。所以仓库靠看目录项找到，远端地址把配置文件当文本读；真要问 git 时，它面对的是一份不带那份配置的只读视图。
-- **只读。** 只跑 `git ls-remote`、`rev-parse`、`status --porcelain`、`diff --quiet`，遇私有仓库不会卡在要凭据上。
+- **上游检查不在「调用目录」里启动。** git 对任何命令都会读「启动时所在仓库」的配置，`ls-remote` 也不例外；而 agent 往往就是在一个仓库里被叫起来做检查的。所以 `git ls-remote` 在用户家目录启动，读到的只有用户自己的配置。
+- **只读。** 只跑 `git ls-remote`、`rev-parse`、`status --porcelain`、`diff --quiet`，遇私有仓库不会卡在要凭据上。`git` 之外唯一会被启动的程序是本脚本自己：状态栏和 hook 在后台用它重扫一次。
 
 > [!NOTE]
 > 在 DSH 里，git 是通过 `subprocess` 服务启动的，**不经过 bash 工具的沙箱** —— 它需要联网做 `git ls-remote`。跑的全是只读的 git 查询，命令里的路径来自你自己的 skill 目录。
@@ -157,7 +158,7 @@ skills-watch hook session-start     print a notice when something is behind (rea
 ## 🧑‍💻 开发
 
 ```bash
-npm test              # 四个套件，503 条断言；缺工具链的套件打印 SKIP
+npm test              # 四个套件，511 条断言；缺工具链的套件打印 SKIP
 npm run verify:dsh    # 真机端到端：装进临时 DSH、启动、调 RPC、用无头 Chrome 打开页面
 ```
 

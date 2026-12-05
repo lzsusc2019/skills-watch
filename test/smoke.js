@@ -330,6 +330,13 @@ check('the shell receives an argv, never a command string',
   JSON.stringify(shellCalls.map((c) => c.argv)));
 check('the first two arguments of a remote check are the URL and the ref',
   shellCalls.some((c) => c.argv[1] === 'ls-remote' && c.argv[2] === 'https://github.com/blader/humanizer.git' && c.argv[3] === 'HEAD'));
+// Where a remote check runs is left to the adapter, which has it run in no
+// repository: git follows the settings of whatever repository it is started
+// in, even for `ls-remote`, and those can name programs to run. The core
+// therefore names neither a directory nor a repository for it.
+check('a remote check names no directory and no repository of its own',
+  shellCalls.filter((c) => c.argv[1] === 'ls-remote').every((c) => c.workdir === undefined && c.repo === undefined),
+  JSON.stringify(shellCalls.filter((c) => c.argv[1] === 'ls-remote').map((c) => [c.workdir, c.repo])));
 check('the scan leaves no per-row scratch field behind',
   out.skills.every((s) => !('provenance' in s)));
 check('result is lossless JSON', (() => {

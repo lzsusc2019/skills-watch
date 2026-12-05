@@ -18,7 +18,11 @@
   - **真要问 git 时，它面对的是一份只读视图**（`gitview.js`）：两个执行适配器在临时目录里搭一个 git 目录视图 —— 复制 HEAD 和索引、链接对象库与引用、**不带仓库自己的配置**，只保留「怎么读」的几项设置（`core.filemode`、`core.sparseCheckout` 这类，以及说明仓库格式和哈希算法的 `extensions.*`）。git 用 `--git-dir=<视图> --work-tree=<工作树>` 启动，工作目录也在视图里。命令执行完视图即删除；
   - 视图搭不起来（平台不允许建链接、索引过大）时**不运行 git**，该 skill 报为 `unknown`，原因写在 `detail` 里。
   - harness 自己克隆的插件市场是用户自己的仓库，仍在其中运行 git；比较两个提交时加 `--no-ext-diff --no-textconv`，不给对方的 diff 驱动机会。
-- **只读。** 只跑 `git ls-remote`、`rev-parse`、`status --porcelain`、`diff --quiet`，并给 git 设 `GIT_TERMINAL_PROMPT=0`，遇私有仓库不会卡在要凭据上。
+- **上游检查不在「调用目录」里启动。** 同一个道理，换个方向：被检查的对象之外，还有「扫描是从哪里被叫起来的」。git 对**任何**命令都会读「启动时所在仓库」的配置，`git ls-remote <地址>` 也不例外 —— 而 agent 往往就是在一个仓库里被叫起来做检查的。如果那是别人准备好的仓库，它的 `.git/config` 里这些设置会在上游检查时执行程序：`core.sshCommand`（记录写的是 SSH 地址时），或者一条 `url.<…>.insteadOf` 把地址改写成 `ext::` 外部助手（再配一句 `protocol.ext.allow = always`，https 和 `file://` 地址都拦不住）。本机复现过：从一个只有设置、没有提交的仓库目录里启动 0.19.2，配置里点名的两个文件都被创建。所以：
+  - 没有自带目录的调用 —— 也就是 `ls-remote` —— 在**用户的家目录**启动。两个执行适配器同一条规则（CLI 的 `scripts/node.js` 与 DSH 的 `lib/shell.js`），DSH 一侧原本就是这样；核心从不给 `ls-remote` 指定目录，也不指定仓库；
+  - 代价是「你当前所在项目」的仓库级 git 配置不再影响上游检查（代理、镜像改写这类通常配在全局，不受影响）；
+  - harness 自己克隆的插件市场仍是运行 git 的地方，理由同上一条。
+- **只读。** 只跑 `git ls-remote`、`rev-parse`、`status --porcelain`、`diff --quiet`，并给 git 设 `GIT_TERMINAL_PROMPT=0`，遇私有仓库不会卡在要凭据上。`git` 之外唯一会被启动的程序是本脚本自己：`statusline` 和 `hook session-start` 为了不拖慢会话，会在后台用同一个 Node（`process.execPath`，不走 PATH）把它再启动一次。
 
 > [!NOTE]
 > 在 DSH 里，git 是通过 `subprocess` 服务启动的，**不经过 bash 工具的沙箱** —— 它需要联网做 `git ls-remote`。跑的全是只读的 git 查询，命令里的路径来自你自己的 skill 目录。

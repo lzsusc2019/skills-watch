@@ -17,7 +17,7 @@ import {
   existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync,
   statSync, utimesSync, writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { REPO, TOOL_PACKAGES, checkoutUsesInstall, loadToolchain, routeToInstall } from './toolchain.mjs';
@@ -367,6 +367,42 @@ console.log('\n--- DSH adapter against the real process seam ---');
       const edited = await scanArrived();
       check('an edited file is reported modified, and still nothing is run', edited.dirty === true && !existsSync(ranAt), JSON.stringify([edited.dirty, existsSync(ranAt)]));
       check('no view of a repository is left behind', readdirSync(tmpdir()).every((name) => !name.startsWith('skills-watch-view-')));
+
+      // The Host process can be standing anywhere when a scan is asked for —
+      // inside a repository whose settings name programs for git to run, for
+      // one. A call with no directory of its own, the upstream check, is not
+      // started there: it is started in the home directory.
+      const specs = [];
+      const seen = {
+        resolveExecutable: (...a) => ctx.subprocess.resolveExecutable(...a),
+        spawn(spec) { specs.push(spec); return ctx.subprocess.spawn(spec); },
+      };
+      const stoodIn = process.cwd();
+      try {
+        process.chdir(arrived);
+        await dshShell(seen).run(['git', 'ls-remote', url, 'HEAD']);
+      } finally {
+        process.chdir(stoodIn);
+      }
+      const asked = specs[specs.length - 1];
+      const home = process.env.HOME || process.env.USERPROFILE || homedir();
+      check('a call with no directory of its own is started in the home directory, not where the Host process stands',
+        asked !== undefined && asked.cwd === home && realpathSync(asked.cwd) !== realpathSync(arrived),
+        JSON.stringify(asked && { cwd: asked.cwd, argv: asked.argv }));
+      const kept = [process.env.HOME, process.env.USERPROFILE];
+      delete process.env.HOME;
+      delete process.env.USERPROFILE;
+      let fallback = null;
+      try {
+        fallback = (await importPath(join(REPO, 'lib/shell.js'))).DSH_FALLBACK_CWD();
+      } finally {
+        for (const [name, value] of [['HOME', kept[0]], ['USERPROFILE', kept[1]]]) {
+          if (value === undefined) delete process.env[name]; else process.env[name] = value;
+        }
+      }
+      check('with no home in the environment the fallback is still a home directory, not the process directory',
+        typeof fallback === 'string' && fallback.length > 0 && fallback === homedir() && realpathSync(fallback) !== realpathSync(process.cwd()),
+        String(fallback));
 
       // A record inside the scanned folder names its own host. Through the real
       // seam, nothing may be started for a host the user has not allowed; the

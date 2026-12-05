@@ -1,12 +1,19 @@
 {
   "name": "@lzsusc2019/skills-watch",
-  "version": "0.18.5",
-  "description": "DSH plugin: watch installed agent skills and flag the managed ones that have fallen behind their upstream repository.",
+  "version": "0.19.0",
+  "description": "Watch installed agent skills and plugins, and flag the managed ones that have fallen behind their upstream. Ships as a DSH plugin, an Agent Skill (Claude Code, Codex, ZCode, ...) and a CLI.",
   "type": "module",
   "license": "MIT",
   "main": "lib/index.js",
+  "bin": {
+    "skills-watch": "bin/skills-watch.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
-    "test": "node test/smoke.js && node test/wiring.mjs && node test/client-exec.mjs"
+    "test": "node test/smoke.js && node test/cli.mjs && node test/wiring.mjs && node test/client-exec.mjs",
+    "verify:dsh": "node test/e2e-dsh.mjs"
   },
   "exports": {
     ".": "./lib/index.js",
@@ -17,7 +24,12 @@
   },
   "files": [
     "lib",
+    "skills",
+    "bin",
     "cordis.patch.yml",
+    ".claude-plugin",
+    ".codex-plugin",
+    ".agents",
     "README.md",
     "LICENSE"
   ],
@@ -28,8 +40,11 @@
     "client": {
       "platform": "web",
       "inject": [
-        "@deepseek-ai/dsh-client-runtime",
-        "@deepseek-ai/dsh-api-gateway"
+        "@deepseek-ai/dsh-api-remotes",
+        "@deepseek-ai/dsh-api-gateway",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-layout"
       ]
     }
   },
@@ -37,7 +52,9 @@
     "dsh",
     "cordis",
     "agent-skills",
-    "skills"
+    "skills",
+    "claude-code",
+    "codex"
   ],
   "repository": {
     "type": "git",
@@ -48,7 +65,18 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.1",
-    "@deepseek-ai/dsh-typert-protocol": "^0.1.0-rc.6",
-    "react": "^18.2.0"
+    "@deepseek-ai/dsh-typert-protocol": "*",
+    "react": ">=18"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/cordis": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-typert-protocol": {
+      "optional": true
+    },
+    "react": {
+      "optional": true
+    }
   }
 }

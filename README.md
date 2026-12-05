@@ -2,123 +2,183 @@
 
 # 🛰️ skills-watch
 
-[![Version](https://img.shields.io/badge/version-0.18.5-2ea44f?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.19.0-2ea44f?style=flat-square)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-DSH%20Web-6f42c1?style=flat-square)](#)
-[![Runtime](https://img.shields.io/badge/runtime-Node.js-339933?style=flat-square&logo=nodedotjs&logoColor=white)](#)
+[![Platforms](https://img.shields.io/badge/platforms-DSH%20·%20Claude%20Code%20·%20Codex%20·%20Agent%20Skills-6f42c1?style=flat-square)](#-安装)
+[![Runtime](https://img.shields.io/badge/runtime-Node.js%2018%2B-339933?style=flat-square&logo=nodedotjs&logoColor=white)](#)
 
-### 盯着你本机装的 Agent Skill，指出哪一个已经落后于它的上游仓库。
+### 盯着你本机装的 Agent Skill 和插件，指出哪一个已经落后于上游，以及每一个该怎么更新。
 
-<img src="docs/media/panel.png" alt="skills-watch 面板：14 个 skill、2 个托管、1 个落后上游、1 个最新" width="480">
+<img src="docs/media/panel.png" alt="skills-watch 面板：每个 skill 的作用、版本、来源与检测状态" width="480">
 
-徽章挂在会话标题栏右侧；点击在右下角展开面板 —— 每个 skill 的作用、版本、来源与检测状态。面板配色走 DSH 主题 token，跟随明暗主题。
+**它只读。** 不更新、不安装、不删除任何东西 —— 只报告状态和对应的更新命令。
 
-**[快速开始](#-快速开始) · [检测模型](#-检测模型) · [配置](#-配置) · [接口事实](#-dsh-接口事实) · [目录](#-目录)**
+**[安装](#-安装) · [检测模型](#-检测模型) · [配置](#️-配置) · [安全](#-安全) · [DSH 0.2 接口事实](#-dsh-02-接口事实) · [目录与测试](#-目录与测试)**
 
 </div>
 
 ---
 
-## 🚀 快速开始
+## 🚀 安装
 
-**一行装好：**
+同一个仓库，五种形态。装哪种取决于你用什么 agent：
+
+| 形态 | 给谁用 | 装完得到什么 |
+|---|---|---|
+| **DSH 插件** | DeepSeek Harness 0.2.x | 会话头栏的徽章 + 右下角面板 |
+| **Claude Code 插件** | Claude Code | `skills-watch` 这个 skill |
+| **Codex 插件** | Codex | `skills-watch` 这个 skill |
+| **Agent Skill** | 任何读 `SKILL.md` 的 agent（ZCode、Codex、`~/.agents/skills` 的使用者） | 同一个 skill 文件夹 |
+| **CLI** | 终端、状态栏、会话 hook | `skills-watch` 命令 |
+
+检测逻辑只有一份（`skills/skills-watch/scripts/`），各形态跑的是同一份代码。
+
+> [!NOTE]
+> GitHub 与 npm 上的安装方式要等这一版**提交并推送 / 发布之后**才生效；在那之前用本地路径（见各节末尾）。
+
+### DSH（需要 0.2.x）
 
 ```bash
 dsh plugin --profile web add "github:lzsusc2019/skills-watch"
 ```
 
-`dsh plugin` 是 pnpm 的薄封装，它会做**两件事** —— 第二件才是它和裸 `pnpm add` 的关键区别：
-
-1. 在 profile 目录里转发给 `pnpm add`；
-2. 装完把 `dsh.profile.bundles` 与**实际安装结果**对账：凡是声明了 `dsh.bundle.patch` 的依赖，会被**自动追加**进 bundle 列表。
-
-所以**不需要手改 `package.json`**。
-
-> [!TIP]
-> 本包**没有构建步骤**（没有 `prepare` 脚本，`lib/` 是手写并直接发布的），所以这条命令不会撞上 pnpm 的构建拦截，也不需要往 `pnpm-workspace.yaml` 里加 `allowBuilds`。git 托管的插件通常需要那一步 —— 这也是为什么这类插件经常要"装两次才成"。
-
 装完**重启 DSH** —— profile 的包集合在启动时确定。
 
+`dsh plugin` 是 pnpm 的薄封装，它会做两件事，第二件才是它和裸 `pnpm add` 的区别：
+
+1. 在 profile 目录里转发给 `pnpm add`；
+2. 装完把 `dsh.profile.bundles` 与实际安装结果对账：声明了 `dsh.bundle.patch` 的依赖会被**自动追加**进 bundle 列表。
+
+所以不需要手改 `package.json`。
+
 <details>
-<summary><b>手动安装（等价做法）</b></summary>
+<summary><b>本地路径 / npm 形式</b></summary>
+
+开发时直接指向 checkout（符号链接，改完重启 DSH 即生效）：
 
 ```bash
-cd ~/.dsh/profiles/web
-pnpm add "github:lzsusc2019/skills-watch"
+dsh plugin --profile web add /path/to/skills-watch
 ```
 
-再编辑 `~/.dsh/profiles/web/package.json`，把它加进 `dsh.profile.bundles`：
-
-```json
-{ "dsh": { "profile": { "bundles": [
-  "@deepseek-ai/dsh-base",
-  "@deepseek-ai/dsh-web-app",
-  "@lzsusc2019/skills-watch"
-] } } }
-```
-
-裸 `pnpm` **不会**替你写这一行 —— 对账是 `dsh plugin` 那一步做的。两者结果一致。
-
-> [!IMPORTANT]
-> **只装依赖不加这一行，插件不会加载。** bundle 列表决定哪些包的 `cordis.patch.yml` 会被合并进组合树。
-
-</details>
-
-<details>
-<summary><b>npm 形式（尚未可用）</b></summary>
+发布到 npm 之后：
 
 ```bash
 dsh plugin --profile web add @lzsusc2019/skills-watch
 ```
 
-包名已按 `@lzsusc2019/skills-watch` 命名，但**还没有发布到 npm**（当前 registry 返回 404）。发布之后上面这条才可用，在那之前请用 GitHub 形式。
+本包**没有构建步骤**（没有 `prepare` 脚本，`lib/` 是手写并直接发布的），所以不会撞上 pnpm 的构建拦截，也不需要往 `pnpm-workspace.yaml` 里加 `allowBuilds`。
 
 </details>
 
 <details>
 <summary><b>为什么是 profile 而不是 agent preset</b></summary>
 
-本插件的 Host 半边**发布一个 service**，消费者是浏览器客户端 —— 位于任何 agent session 之外。按 DSH 组合规则，发布 service 的行放进 per-session 的 preset 会落到进程全局 realm，**第二个挂载该 preset 的会话会撞车**。所以它属于 host 平面：作为 bundle 打进 profile，而不是放进 `agent.cordis.yml`。
+本插件的 Host 半边**发布一个 service**，消费者是浏览器客户端 —— 位于任何 agent session 之外。按 DSH 组合规则，发布 service 的行放进 per-session 的 preset 会落到进程全局 realm，第二个挂载该 preset 的会话会撞车。所以它属于 host 平面：作为 bundle 打进 profile，而不是放进 `agent.cordis.yml`。包内 `cordis.patch.yml` 声明的就是这一行。
 
-包内 `cordis.patch.yml` 声明的就是这一行：
+</details>
 
-```yaml
-- insert:
-    - id: skills-watch
-      name: '@lzsusc2019/skills-watch'
+### Claude Code
+
+```
+/plugin marketplace add lzsusc2019/skills-watch
+/plugin install skills-watch@skills-watch
+```
+
+Claude Code 2.1.275 起可以一步装好：
+
+```
+/plugin install skills-watch --marketplace lzsusc2019/skills-watch
+```
+
+装完在新会话里说「检查技能更新」「哪些 skill 落后了」即可。插件带一个 skill，常驻开销约 70 token。
+
+<details>
+<summary><b>本地路径</b></summary>
+
+```bash
+claude plugin marketplace add /path/to/skills-watch
+claude plugin install skills-watch@skills-watch
 ```
 
 </details>
+
+### Codex
+
+```bash
+codex plugin marketplace add lzsusc2019/skills-watch
+codex plugin add skills-watch@skills-watch
+```
+
+<details>
+<summary><b>本地路径</b></summary>
+
+```bash
+codex plugin marketplace add /path/to/skills-watch
+codex plugin add skills-watch@skills-watch
+```
+
+</details>
+
+### 只要 skill（ZCode 及其它读 `SKILL.md` 的 agent）
+
+```bash
+npx skills add lzsusc2019/skills-watch -g
+```
+
+装进 `~/.agents/skills/skills-watch/`。Codex、ZCode 等都会从这个目录读。
+
+### CLI
+
+```bash
+npx -y @lzsusc2019/skills-watch              # npm 发布之后
+node skills/skills-watch/scripts/skills-watch.mjs   # 从 checkout 直接跑
+```
+
+不装任何东西也能跑，见[配置](#️-配置)。
 
 ---
 
 ## 🔍 检测模型
 
-skill 只有**在 `SKILL.md` 同目录存在 `.source.json`** 时才算「托管」，才进入检测。没有这个文件的一律 `unmanaged`，不参与检测，也不会被误报。
+### 一个 skill 算「托管」吗
 
-**过期判定：**
+先看磁盘上有没有东西说明它从哪来。按顺序找第一个命中的：
 
-```
-local_sha  ≠  git ls-remote <repo> <ref>  返回的对象 SHA
-```
+| 来源 | 读什么 | `manager` | 怎么更新 |
+|---|---|---|---|
+| 插件 | Claude Code / ZCode / Codex 的插件登记 | `claude-code` / `zcode` / `codex` | `/plugin update` / 在 ZCode 里更新 / Codex 自己更新 |
+| `.source.json` | `SKILL.md` 旁边的记录 | `skills-watch` | 重新同步，并改写记录里的 commit |
+| skills CLI 的锁文件 | `~/.agents/.skill-lock.json`、项目里的 `.skill-lock.json` | `skills` | `npx skills update` |
+| git 仓库 | 技能所在仓库的远端 | `git` | 在那个仓库里 `git pull` |
+| 都没有 | — | — | 显示为 `unmanaged` |
 
-取的是 **commit 对象 SHA**，不是 ref 字符串 —— tag 重命名、分支改名都不会误判。缺省 ref 走 `HEAD`。
+**过去只有 `.source.json` 一种**，而它其实只是作者自己项目里的约定 —— 别的机器上几乎所有 skill 都会显示 `unmanaged`。现在四种来源都认，一台普通的 Claude Code / Codex / ZCode 机器上大多数 skill 都能被跟踪。
+
+### 怎么判定落后
+
+- **按 commit**：`.source.json` 的 `local_sha`、锁文件里的 commit、或本地仓库的 `HEAD`，对比 `git ls-remote <repo> <ref>` 返回的对象 SHA。取的是 commit 对象 SHA 而不是 ref 字符串，tag 重命名、分支改名都不会误判。
+- **按版本**：插件比较已安装版本和插件市场目录里的版本（ZCode），或比较已安装目录和市场本地克隆里的那一版（Claude Code）。
 
 | 状态 | 含义 | 显示 |
 |---|---|---|
-| `up_to_date` | 托管，本地 SHA 与远端一致 | 绿点 · up to date |
-| `behind` | 托管，本地 SHA 已落后 | 黄点 · behind upstream，附 `local xxx → remote yyy` |
-| `unknown` | 托管，远端检查失败（离线 / 仓库名错 / 私有仓库无凭据） | 灰点 · check failed，附原因 |
-| `unmanaged` | 没有 `.source.json` | 灰点 · unmanaged |
+| `behind` | 托管，上游已经前进 | 黄点 · `behind upstream`，附 `local xxxxxxx → remote yyyyyyy` |
+| `up_to_date` | 托管，本地与上游一致 | 绿点 · `up to date` |
+| `unknown` | 托管，但检查做不了 —— 离线、私有仓库没凭据、记录里没有 commit、网络超时 | 灰点 · `check failed`，附原因 |
+| `unmanaged` | 磁盘上没有任何来源记录 | 灰点 · `unmanaged` |
 
-| 触发时机 | 行为 |
-|---|---|
-| 客户端挂载 | 自动跑一次 |
-| 点击徽章 | 展开面板并重新检测 |
-| 面板内 `Check now` | 重新检测 |
+报告按「问题优先」排序：`behind` → `unknown` → `up_to_date` → `unmanaged`，同类按名字。
 
 > [!NOTE]
-> **没有后台定时器。** 不轮询，不做无谓请求；远端 SHA 在 Host 进程内缓存 24 小时。`unknown` 也**不会被当成过期** —— 离线时显示灰色而不弹提示，这是刻意的，避免误报。
+> **没有后台定时器。** 不轮询；远端 SHA 缓存 24 小时，检查失败的只缓存 5 分钟（网络通常自己会恢复）。`unknown` **不算过期** —— 离线时显示灰色而不提示，避免误报。
+
+### 一个文件夹，几个 agent 都在读
+
+很多机器用软链接把 `~/.agents/skills` 镜像到 `~/.claude/skills`、`~/.zcode/skills`。同一个物理文件夹只算一个 skill，但每行会列出读它的 harness：`read by dsh+codex+agents+claude+zcode`。
+
+### 局限
+
+- **`.source.json` 声明的 `local_sha` 不被校验。** 它说本地是哪个 commit，工具就信哪个 —— 手改 `SKILL.md` 不产生任何信号（git 托管的 skill 例外：那种会标 `dirty` / `locally modified`）。
+- **一个仓库放多个 skill 时**（`mattpocock/skills` 这类），任何一处提交都会让里面的 skill 显示 `behind`。这是事实，但不代表那个 skill 自己变了。
 
 <details>
 <summary><b><code>.source.json</code> 字段</b></summary>
@@ -134,10 +194,10 @@ local_sha  ≠  git ls-remote <repo> <ref>  返回的对象 SHA
 
 | 字段 | 说明 |
 |---|---|
-| `repo` | `owner/name` 或完整 URL（`https://`、`git@`、`ssh://` 均接受） |
-| `ref` | 分支 / tag / `HEAD`。缺省 `HEAD`，指向远端默认分支 —— 不用 `main`，避免命名差异 |
-| `local_sha` | **声明**本机内容来自哪个 commit。插件只拿它和远端比对，**不会**校验它是否真的对应本地文件 —— 见「明确不做」一节 |
-| `synced_at` | 上次同步时间（目前仅记录，未参与判断） |
+| `repo` | `owner/name`，或完整 URL：`https://`、`ssh://`、`git://`、`git@host:path`、`file://`（本地镜像） |
+| `ref` | 分支 / tag / `HEAD`，缺省 `HEAD` |
+| `local_sha` | 声明本机内容来自哪个 commit |
+| `synced_at` | 仅记录，不参与判断 |
 
 </details>
 
@@ -145,295 +205,225 @@ local_sha  ≠  git ls-remote <repo> <ref>  返回的对象 SHA
 
 ## ⚙️ 配置
 
+### CLI
+
+```text
+skills-watch [options]              scan and print a report
+skills-watch statusline             print one status-line segment (reads a cached scan)
+skills-watch hook session-start     print a notice when something is behind (reads a cached scan)
+
+  --targets <list>   harness presets to scan: dsh, claude, codex, zcode, agents or all (default: all)
+  --cwd <dir>        working directory the scan is for (default: the current one)
+  --root <dir>       scan only this folder; repeatable, replaces the presets
+  --extra-root <dir> scan one more folder; repeatable
+  --offline          answer from the cache only; never touch the network
+  --refresh          ask every upstream again, ignoring cached answers
+  --no-plugins       skip the Claude Code / ZCode / Codex plugin registries
+  --no-git           do not probe for a git repository around a skill
+  --json | --markdown | --quiet | --strict
+```
+
+`--strict` 让「有 skill 落后」时退出码为 1，适合 CI。默认退出码 0 只表示扫描跑完了。
+
+`statusline` 和 `hook session-start` 不等待扫描：读上一次结果的快照，快照超过 `--max-age`（默认 24 小时）就在后台重新扫一次。两者都从标准输入的 JSON 里取工作目录（Claude Code 状态栏给的是 `workspace.current_dir`，hook 给的是 `cwd`），也可以用 `--cwd` 指定。
+
+<details>
+<summary><b>接进 Claude Code 的状态栏 / 会话 hook</b></summary>
+
+`~/.claude/settings.json`：
+
+```json
+{
+  "statusLine": { "type": "command", "command": "skills-watch statusline", "padding": 0 },
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [ { "type": "command", "command": "skills-watch hook session-start" } ] }
+    ]
+  }
+}
+```
+
+有落后的 skill 时状态栏显示 `skills N behind`，会话开头多一行提示；没有就什么都不打印。两者都不会拖慢会话 —— 真正的扫描在后台。
+
+</details>
+
 ### 扫描哪些目录
 
-默认**镜像 DSH 自己的解析逻辑**（`@deepseek-ai/dsh-skill-filesystem` 的 `roots()`），而不是照某台机器的目录写死：
+`--targets` 选 harness 预设，每个预设贡献自己的项目级、用户级和插件目录：
 
-| # | 目录 | 来源 |
-|---|---|---|
-| 1 | `<projectRoot>/.dsh/skills` | 项目级 |
-| 2 | `<projectRoot>/.agents/skills` | 项目级 |
-| 3 | `<DSH_HOME>/skills` | 用户级，默认 `~/.dsh/skills` |
-| 4 | `<DSH_AGENTS_HOME>/skills` | 用户级，默认 `~/.agents/skills` |
-| 5 | `$DSH_BUNDLED_SKILL_DIR` | 打包技能，仅在该变量设置时扫 |
+| 预设 | 项目级 | 用户级 | 插件 |
+|---|---|---|---|
+| `dsh` | `<projectRoot>/.dsh/skills`、`<projectRoot>/.agents/skills` | `$DSH_HOME/skills`、`~/.agents/skills` | — |
+| `claude` | `<cwd>/.claude/skills`、`<projectRoot>/.claude/skills` | `~/.claude/skills`（含 `@ns/<name>` 嵌套） | Claude Code |
+| `codex` | `<cwd>/.agents/skills`、`<projectRoot>/.agents/skills` | `~/.agents/skills`、`$CODEX_HOME/skills`（含 `.system`）、`/etc/codex/skills` | Codex |
+| `zcode` | — | `~/.zcode/skills` | ZCode |
+| `agents` | `<projectRoot>/.agents/skills` | `~/.agents/skills` | — |
 
-`<projectRoot>` 的确定方式与 DSH 一致：从工作目录向上找 `.git`，找到就取那一层；一直到文件系统根都没找到，就用工作目录本身。
+`<projectRoot>` 的确定方式与 DSH 一致：从工作目录向上找 `.git`，找到就取那一层；到根都没找到就用工作目录本身。**顺序有意义** —— 同名 skill 由靠前的目录胜出。
 
-**顺序有意义** —— 同名 skill 由靠前的目录胜出，去重后只保留一份。面板的 `from` 行显示每个目录实际贡献了几个 skill，被去重掉的标为 `duplicate`。
+**工作目录来自当前会话。** DSH 的徽章读当前会话的 `cwd` 传给 Host 的 `list({ cwd })`，所以你在哪个仓库里工作，项目级 skill 就从那个仓库找。
 
-**工作目录来自当前会话。** Client 半边把会话的 `cwd`（读自 `useSessions` 的 `SessionSummary.cwd`）传给 Host 的 `list({ cwd })`，所以你在哪个仓库里工作，项目级 skill 就从那个仓库找 —— 不是从 DSH 进程启动时所在的目录。换工作区会重新解析。没有会话时回退到 Host 进程的 cwd。
+### DSH 插件的配置键
 
-### 两件刻意不默认包含的事
-
-镜像 DSH 也意味着两样东西不在默认列表里，因为它们本就不在 DSH 的加载路径上：
-
-- **`customSkillDirs`** —— 由每个 agent preset 自行声明（例如某插件把技能打进 preset 目录），profile 级插件看不到。需要就用 `extraRoots` 加。
-- **`~/.claude/skills`** —— Claude Code 的目录，DSH 不从那里加载。同时用 Claude Code 并想一起盯，用 `extraRoots` 加。
-
-两样都能在面板的 `from` 行里看出结果 —— 配错了是可见的，不是静默的。
-
-### 配置键
+写在 profile `cordis.patch.yml` 的那一行里：
 
 | 键 | 默认 | 作用 |
 |---|---|---|
+| `targets` | `['dsh']` | 选 harness 预设；`all` 为全部 |
+| `plugins` | `true` | 读不读插件登记 |
 | `roots` | 推断 | **完全替换**扫描列表；给了它就不再推断 |
 | `extraRoots` | 无 | 追加到列表末尾，支持 `~` |
 | `project` | 会话 cwd | 固定项目基准；给了它就不再跟随会话 |
 | `home` | `$HOME` | `~` 展开与路径显示用的主目录 |
 | `dshHome` | `$DSH_HOME` ?? `~/.dsh` | Harness home |
 | `agentsHome` | `$DSH_AGENTS_HOME` ?? `~/.agents` | agents home |
+| `claudeHome` / `codexHome` / `zcodeHome` | 对应的默认目录 | 各 harness 的配置目录 |
 | `bundledSkillDir` | `$DSH_BUNDLED_SKILL_DIR` | 打包技能目录 |
-| `customSkillDirs` | 无 | preset 式的额外目录，追加 |
+| `probeGit` | `true` | 没有其它来源时，探不探周围的 git 仓库 |
 | `cacheTtlMs` | 24h | 远端 SHA 缓存时长 |
 | `maxSummary` | 100 | 面板上描述压缩后的字符上限 |
 
-`GITHUB_TOKEN` 目前**未使用**；私有仓库需要凭据时 `git ls-remote` 会失败并落到 `unknown`。
-
 <details>
 <summary><b>config 写法</b></summary>
-
-在 `cordis.patch.yml` 的行里加 `config`：
 
 ```yaml
 - insert:
     - id: skills-watch
       name: '@lzsusc2019/skills-watch'
       config:
-        project: /Users/you/work          # 固定项目基准（替代会话 cwd 推导）
-        extraRoots:                       # 追加到默认列表之后
-          - ~/.claude/skills
-        cacheTtlMs: 86400000
-        maxSummary: 100
-```
-
-要把扫描列表完全接管，用 `roots` 代替 `extraRoots`：
-
-```yaml
-      config:
-        roots:
-          - /Users/you/work/.dsh/skills
-          - /Users/you/.agents/skills
+        targets: [dsh, claude]       # 面板里一起看 Claude Code 的 skill
+        extraRoots:
+          - ~/some-other-agent/skills
 ```
 
 </details>
+
+---
+
+## 🔒 安全
+
+这个工具会读 skill 文件夹里的内容（`.source.json`），再把其中的仓库地址交给 git —— 而那些文件夹正是被检查的对象，可能来自任何人。所以命令注入是这里的头号风险，设计上直接把它消掉：
+
+- **核心只产出 argv，从不拼命令字符串。** 没有 `shell: true`，没有引号，没有转义。
+- **两处执行适配器都直接把 argv 交给进程接口**：CLI 用 Node 的 `spawn`（显式 `shell: false`）；DSH 插件用 `ctx.subprocess.spawn({ argv })` —— 文档原话 *"Never shell-interpreted here"*。
+- **适配器自己只肯启动 `git`，而且只接受文本参数。** 两个适配器在启动任何进程之前都先问 `validate.js` 的 `gitArgs()`：换成别的程序、参数里有非字符串、NUL 字节或超长内容，一律拒绝。所以这条保证不依赖调用方有没有校验过——skill 文件夹里的内容连“换个程序”都做不到。
+- **仓库地址和 ref 先过白名单**（`validate.js`）：只接受 `https?`/`ssh`/`git`/`file` 协议的 URL、`git@host:` 形式或 `owner/name`；ref 不能以 `-` 开头（否则 git 会把它当选项）。不通过的不进结果，也不回显。
+- **只读。** 只跑 `git ls-remote`、`rev-parse`、`status --porcelain`、`config --get`、`diff --quiet`，并给 git 设 `GIT_TERMINAL_PROMPT=0`，遇私有仓库不会卡在要凭据上。
+
+> [!NOTE]
+> 在 DSH 里，git 是通过 `subprocess` 服务启动的，**不经过 bash 工具的沙箱** —— 它需要联网做 `git ls-remote`。跑的全是只读的 git 查询，命令里的路径来自你自己的 skill 目录。
 
 ---
 
 ## 🚫 明确不做
 
-- **不自动更新**任何 skill —— 插件只读，写操作需要单独的权限模型
+- **不自动更新**任何 skill —— 只读，写操作需要单独的权限模型
 - **不展示 diff** —— 只标状态，不展开变更内容
-- **不支持 GitHub 以外的 Git 源** —— `git ls-remote` 本身通用，但地址归一化只覆盖 GitHub 简写
-- **不校验本地内容、也发现不了本地手改** —— 比对的是 `.source.json` 里**声明**的 `local_sha` 与远端 SHA，从不哈希本地文件。手改 `SKILL.md` **不产生任何信号**，仍然显示 `up_to_date`；反之，`local_sha` 写错就会静默给出错误判定。这是这套检测模型的根本边界，改它需要引入内容哈希或本地 git 自省
-
-<details>
-<summary><b>为什么手改不显示 behind（这条曾经写反）</b></summary>
-
-`local_sha` 是**声明**，不是从本地内容推导出来的：
-
-```js
-row.localSha = str(source.local_sha);         // 只读 .source.json
-row.status = remote.sha === row.localSha ? 'up_to_date' : 'behind';
-```
-
-扫描器从不读本地 git（`.git` 只用于向上找项目根），也从不哈希 `SKILL.md`。所以：
-
-| 情况 | 实际结果 |
-|---|---|
-| 本地内容确实来自旧版本，`local_sha` 如实记录 | `behind` ✓ 正确 |
-| 手改 `SKILL.md`，`local_sha` 不动 | **`up_to_date`** —— 检测不到 |
-| `local_sha` 填错（填了无关 commit） | **错误的判定**，且无从察觉 |
-
-中间一行是设计取舍，最后一行是使用者需要负责的地方：`.source.json` 的正确性由写入它的一方保证。
-
-</details>
+- **不校验 `.source.json` 声明的 commit**，也不给这种 skill 发现本地手改（见[局限](#局限)）
 
 ---
 
-## 📐 DSH 接口事实
+## 📐 DSH 0.2 接口事实
+
+写其它 DSH 插件时可以直接照抄的一节。**全部对照 0.2.2 的源码与类型核实过**，并由 `test/wiring.mjs`、`test/e2e-dsh.mjs` 对着真实工具链验证。0.1 的写法在这里几乎都变了 —— [CHANGELOG](CHANGELOG.md) 里记了每一处。
 
 <details>
-<summary><b>技能根目录由 preset 声明，host 平面看不到</b></summary>
+<summary><b>DSH 自己提供 <code>@deepseek-ai/*</code> 包，npm 不该装它们</b></summary>
 
-`@deepseek-ai/dsh-skill-filesystem` 是**每个 agent preset 注册一份**的（`cordis` preset 里那一行还带 `customSkillDirs`），所以它的扫描结果落在该 preset 的层里。profile 级的插件没有 agent scope，`ctx.skills.list()` 在那一层看到的是空 —— 这正是动态插件时代 `ctx.skills` 始终返回 `[]` 的原因。
+启动 profile 时 DSH 装一层模块解析路由，把插件里所有 `@deepseek-ai/*` 的导入解析到 **DSH 自己的安装目录**。所以这些包只能是 `peerDependencies`，不能是 `dependencies`。
 
-所以 host 平面的插件要列 skill，只能自己扫文件系统，并且必须**镜像 DSH 的根目录解析**，否则只能对上自己那台机器。`findProjectRoot` 的算法就是向上找 `.git`，落到根就返回原 cwd。
-
-另外 `ctx.skills` 与模型看到的 `<available_skills>` 目录也不是同一份数据 —— 后者含 system prompt 注入的部分。
+这一点有个实际的坑：npm 上 `@deepseek-ai/dsh-typert-protocol` 的 `latest` 标签**仍然是 0.1.x**，0.2 只发在 `next` 下。写 `"*"` 让 npm 去装，装到的是旧版 —— `checkout` 里 `npm install` 之后要用符号链接指向本机的 DSH 安装，测试才能对着真实的工具链跑。
 
 </details>
 
 <details>
-<summary><b>槽位 props 里的 selector hook</b></summary>
+<summary><b>Typert manifest：codec 是 <code>{ mode, typeSymbol, create }</code></b></summary>
 
-`useSessions` / `useSession` 等是作为 slot prop 传进来的 hook：
+0.1 接受 `{ mode: 'strict', typeSymbol, schema: <zod> }`。0.2 的 loader 和 registry 都要求 **`create` 是一个返回 zod schema 的函数**，没有它直接报 `parameter codec has no create() factory` —— 0.18.5 就是死在这一条上。
+
+官方包用协议包自带的装配函数生成描述符：
+
+```js
+import { createTypertRemoteInfo } from '@deepseek-ai/dsh-typert-protocol/remote-info';
+
+const $remote = createTypertRemoteInfo({
+  package: '@you/plugin',
+  methods: {
+    'ns/method': {
+      service: 'ns',
+      invocation: { kind: 'direct' },
+      parameters: [{ name: 'request', wire: 'request', source: 'json', acceptsUndefined: true, codec: { mode: 'strict', typeSymbol: '…', create: () => z.object({ … }) } }],
+      result: { mode: 'strict', typeSymbol: '…', create: () => z.object({ … }) },
+    },
+  },
+}, z);
+
+export const TYPERT = { package: '@you/plugin', face: 'host', schemas: [], get invocations() { return $remote.descriptors; }, model: { services: [], events: [], objects: [] } };
+```
+
+**可选参数要写 `acceptsUndefined: true`。** Host 网关对缺失的字段一律回 `gateway/arguments-invalid: missing "request"`，除非参数声明了它可以为 `undefined`。
+
+</details>
+
+<details>
+<summary><b>Host 侧怎么跑 git：<code>ctx.subprocess</code>，不是 <code>ctx.shell</code></b></summary>
+
+0.1 的 `shell.resolve()` + `shell.run()` 在 0.2 里没有 `run` 了（`shell.execute()` 接字符串命令）。但 0.2 有一层更合适的：`ctx.subprocess` 直接接收 argv，永不过 shell。
 
 ```ts
-export type SnapshotSelectorHook<T> = <S>(sel: (s: T) => S, eq?: (a: S, b: S) => boolean) => S;
+// @deepseek-ai/dsh-subprocess
+resolveExecutable(program: string, env?, signal?): Promise<string>   // 裸名字 → 绝对路径
+spawn({ argv, cwd, stdio, graceMs, signal?, env? }): SubprocessHandle
+// handle.done → Promise<{ exitCode, signal }>；handle.collected.stdout.readFrom(0).text
 ```
 
-它们只能从组件里调用。本项目用一个**仅在 prop 存在时渲染**的子组件承载它 —— hook 调用点无条件，条件性的是元素本身。`SessionSummary.cwd` 就是会话的工作目录。
-
-</details>
-
-再写同类插件可以直接照抄的一节。**全部内容在下面的折叠块里** —— 点开看细节。
-
-<details>
-<summary><b>Service 注入</b></summary>
-
-`inject: ['fs', 'shell']` 拿到的是真实对象；`runtime.host.provides: []` 只表示**本插件没有向外部发布 service**，不代表没拿到 —— 这两件事容易看混。
-
-四个 Service 的 `typeof` 实测全为 `object`：
-
-```
-ctx.skills → object   ctx.fs    → object
-ctx.shell  → object   ctx.timer → object
-```
+期限要调用方自己管：传一个 `AbortSignal`，超时就 abort，服务负责终止整个进程组。环境变量会先被洗掉凭据形状的名字和所有 `DSH_*`，再合并你给的 `env`。`lib/shell.js` 就是把这层包成核心要的 `run(argv, options)` —— 全文没有一处拼接或引号。
 
 </details>
 
 <details>
-<summary><b><code>ctx.fs</code> —— 没有 mtime</b></summary>
+<summary><b>客户端：挂载、取命名空间、读结果</b></summary>
 
-```ts
-// @deepseek-ai/dsh-fs
-export interface FsInfo {
-  version: FsVersion;                        // 不透明的新鲜度标识，不是时间戳
-  type: 'file' | 'directory' | 'other';
-  size?: number;
-}
+```js
+ctx.effect(async () => {
+  const dispose = await ctx.remote.$mount(TYPERT_REMOTE);     // 描述符要内联在客户端产物里
+  const ns = ctx.reflect.get("remote.skillsWatch");           // 不是 ctx.remote.skillsWatch
+  const raw = await ns.list({ cwd });                         // → { ok: true, value } | { ok: false, error }
+  …
+}, "mount remote + first poll");
 ```
 
-`stat` **不返回 mtime**，`version` 也无法折算成时间。任何「文件多少天没改」的判定在这条路径上都做不了。
-
-可用的是 `resolve(path)` → `FsTarget`、`listDir(target)` → `FsDirEntry[]`（每项含 `name` / `type` / `target`）、`readText(target)` → `string`。
+- `$mount()` 先把贡献交给 `typert.remotes.register()` —— 和 Host 侧同一套校验，codec 形状不对就挂不上。
+- 挂载的命名空间是 **独立的 Cordis service**，只能经 `ctx.reflect.get("remote.<ns>")` 读；`ctx.remote.<ns>` 读不到。
+- 返回值是 **Result 信封**，不是裸业务值。忘了拆信封的表现是：面板画出一张空表、没有任何报错。
+- 浏览器半边包在 `window.__ModuleLoader__.load({ id, factory })` 里；`require` 只认模块表里的 id。0.2 的模块表里有 `react`、`react-dom`、`zod`、`@deepseek-ai/cordis` 等，本插件只用 `react`。
 
 </details>
 
 <details>
-<summary><b><code>ctx.shell</code> —— 请求与结果的确切形状</b></summary>
+<summary><b>Slot：注册方式与会话属性</b></summary>
 
-```ts
-// @deepseek-ai/dsh-shell
-export interface ShellExecRequest {
-  command: string;          // 整条命令，不是 argv
-  workdir?: string;         // 不是 cwd
-  timeoutMs?: number;
-  stdoutMaxBytes?: number;
-  signal?: AbortSignal;
-  stdin?: string;
-  env?: Record<string, string>;
-}
-
-export interface ShellRunResult {
-  exitCode: number | null;
-  signal: NodeJS.Signals | null;
-  timedOut: boolean;
-  aborted: boolean;
-  timeoutMs: number;
-  stdout: CollectedOutput;  // { text, truncated, spillPath? }
-  stderr: CollectedOutput;
-  sandbox?: ShellSandboxInfo;
-}
+```js
+ctx.slots.inject("conversation.session.header.utilities", () => ctx.slots.register(
+  { name: "conversation.session.header.utilities", id: "my-entry", order: 100, label: "My entry" },
+  MyComponent,
+));
 ```
 
-调用顺序是 `shell.resolve(request)` 拿 spec，再 `shell.run(spec)`。`git` 一律带 `GIT_TERMINAL_PROMPT=0`：否则遇到不存在或私有的仓库，git 会尝试交互式索要凭据，一直卡到超时。
+- `conversation.session.header.utilities` 是 **session 作用域**的 list slot：空白会话（还没开始对话）的头栏不渲染它。
+- `shell.overlay` 是全框架的浮层，**点击穿透** —— 自己的条目要显式写 `pointer-events: auto`，否则渲染出来了但按钮全是死的。
+- 会话作用域的 slot 会收到标准属性 **`sessionId`** 和选择器 hook **`useSessions`**。列表状态的形状是 `{ ids, byId, … }`，当前会话 **不在状态里**（0.1 的 `state.current` 已经没有了）：
 
-</details>
-
-<details>
-<summary><b><code>git ls-remote</code> 输出</b></summary>
-
-| 场景 | 输出 | 退出码 |
-|---|---|---|
-| 正常 | `7e21f0fa…\tHEAD` | 0 |
-| 空仓库 | 空 | 0 |
-| 不存在 | `fatal: could not read Username for 'https://github.com': …` | 128 |
-
-解析：取 stdout 第一行、第一段，校验 `^[0-9a-f]{7,40}$`。
-
-</details>
-
-<details>
-<summary><b>Cordis 插件形态</b></summary>
-
-```ts
-export type Plugin<T = any> = Plugin.Function<T> | Plugin.Constructor<T> | Plugin.Object<T>;
-
-namespace Plugin {
-  interface Base<T = any> {
-    name?: string;                          // 显示名 / fiber 诊断名
-    Config?: StandardSchemaV1<any, T>;      // config 校验器
-    inject?: Inject;                        // 依赖的 service
-    provide?: string | string[];            // 提供的 service
-  }
-  interface Object<T = any> extends Base<T> {
-    apply(ctx: Context, config: T): any;
-  }
-}
+```js
+const cwd = useSessions((state) => state.byId[props.sessionId]?.cwd);
 ```
-
-加载器用 `unwrapExports` 展开 `.default`，然后 `ctx.registry.plugin(plugin, config)` —— **`config` 作为第二参数传给 `apply`**。
-
-</details>
-
-<details>
-<summary><b>官方包的产物结构</b></summary>
-
-```
-package.json
-  main:    "lib/index.js"
-  exports: {
-    ".":        "./lib/index.js"                 Host 插件
-    "./typert": "./lib/typert.host.js"           Host manifest
-    "./remote": "./lib/typert.remote-client.js"  客户端 descriptors
-    "./client": "./lib/client.js"                浏览器半边
-  }
-  "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },  profile bundle 行
-    "client": { "platform": "web", "inject": [包名…] }
-  }
-```
-
-Host 半边可以只是个空 `apply`（纯 UI 插件）；真正的界面代码走 `exports["./client"]`，由 `dsh.client` 声明发现。
-
-</details>
-
-<details>
-<summary><b>Typert manifest 的硬要求</b></summary>
-
-`validateTypertManifest` 逐项检查：
-
-- `manifest.package` **必须等于包自身 name**
-- `manifest.face === 'host'`
-- `schemas` / `model.services` / `model.events` / `model.objects` / `invocations` 都必须是数组（后三者可为空）
-- 每条 invocation 的 `id` / `service` / `namespace` / `method` 非空字符串
-- `invocation.kind` 为 `'direct'` 或 `'context'`
-- 每个 parameter 需 `name`、`wire`（同一 invocation 内唯一）、`source`（`'json'` 或 `'lookup'`）
-- `result` 与每个 parameter 的 `codec` 必须是 `{ mode: 'strict', typeSymbol: string, schema: <zod v4> }` —— **schema 上必须有 `_zod` 且 `parse` 是函数**
-- `sourceLocation` 可选，但 `line` / `column` 必须是正整数
-
-**这两个产物都可以手写。** 生成器只是把同一份 FaceModel 输出两次：Host 侧放进 `invocations`，客户端侧放进 `descriptors`。本仓库就是手写的，`test/wiring.mjs` 用真实的 `validateTypertManifest` 校验它。
 
 </details>
 
 <details>
 <summary><b>装饰器可以不用构建步骤</b></summary>
 
-`Remote` 是标准 method decorator：
-
-```js
-function Remote(methodOrExportName, context) {
-  if (typeof methodOrExportName === "string") {
-    return function (_method, decoratorContext) {
-      addMarkerInitializer(decoratorContext, { kind: "direct" }, methodOrExportName);
-    };
-  }
-  addMarkerInitializer(context, { kind: "direct" });
-}
-```
-
-它注册一个 initializer，而**对着活实例运行该 initializer** 才会把 Remote 标记写到原型上。所以手写 **decorator context** 即可：
+`Remote` 是标准 method decorator，它注册一个 initializer，**对着活实例运行该 initializer** 才会把标记写到原型上。手写 decorator context 即可：
 
 ```js
 export function applyRemoteDecorator(proto, name, decorator) {
@@ -447,28 +437,37 @@ export function applyRemoteDecorator(proto, name, decorator) {
 }
 ```
 
-类的构造函数再对 `this` 逐个运行这些 initializer。**不需要 TypeScript，不需要 decorator 编译。**
+类的构造函数再对 `this` 逐个运行。标记存在原型上一个**字符串键**的属性里，所以跨模块副本也读得到。不需要 TypeScript，不需要 decorator 编译。
 
 </details>
 
 <details>
-<summary><b>客户端侧</b></summary>
+<summary><b>官方包的产物结构</b></summary>
 
-- 浏览器半边**不是普通 ESM**：它包在 `window.__ModuleLoader__.load({ id, factory })` 里，`factory` 内 `require` 可用（`react`、其他客户端包、子路径导出如 `@deepseek-ai/dsh-client-runtime/client`）
-- 导出的是 `exports.apply` 与 `exports.inject` —— **`inject` 是 service 名数组**（`["slots", "remote"]`），与 package.json 里 `dsh.client.inject` 的**包名数组**是两回事
-- **客户端产物必须是已构建的文件**：`dsh-client-modules` 会抛 `MissingClientBundleError` 并提示 "run `pnpm run build` before launch"
-- 客户端模块的 `require` 只服务 `./client` 那一个入口，所以**描述符要内联进客户端产物**（api-remotes 就是这么做的），不能 require 自己的 `./remote`
-- `slots` 服务由 `@deepseek-ai/dsh-client-runtime` 提供，`remote` 由 `@deepseek-ai/dsh-api-gateway` 提供 —— 这两个包要写进 `dsh.client.inject`
-- 静态插件的 CSS 自己插 `<style data-plugin data-plugin-css>` 标签，而不是用动态运行时的 `styles` builtin
+```
+package.json
+  exports: {
+    ".":        "./lib/index.js"                 Host 插件
+    "./typert": "./lib/typert.host.js"           Host manifest
+    "./remote": "./lib/typert.remote-client.js"  客户端 descriptors
+    "./client": "./lib/client.js"                浏览器半边
+  }
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },  profile bundle 行
+    "client": { "platform": "web", "inject": [包名…] }
+  }
+```
+
+`dsh.client.inject` 列的是**包名**，客户端模块导出的 `inject` 列的是 **service 名**，两回事。`slots` service 由 `@deepseek-ai/dsh-client-ui-renderer` 提供，`remote` 由 `@deepseek-ai/dsh-api-gateway` 提供。
 
 </details>
 
 <details>
-<summary><b>最容易踩的三条渲染/序列化陷阱</b></summary>
+<summary><b>最容易踩的陷阱</b></summary>
 
-1. **改普通对象的属性不会触发 React 重渲染。** 徽章会永远冻结在首帧、点击也没有任何反应。必须走 `React.useState` + `React.useEffect` 订阅一个外部 store。
-2. **`shell.overlay` 是点击穿透的。** 槽位文档原话：*"The layer itself is click-through — entries opt back into pointer events"*。面板根节点必须显式写 `pointerEvents: 'auto'`，否则渲染出来了但按钮全是死的。
-3. **RPC 返回值必须是 lossless JSON**，不能含 `NaN` / `Infinity` / class 实例 / `Map` / `Set` / `Date` / `function`。`Number(undefined)` 得到 `NaN` 是最常见的来源。
+1. **RPC 返回值必须是 lossless JSON** —— 不能含 `NaN` / `Infinity` / class 实例 / `Map` / `Set` / `Date`。`Number(undefined)` 得到 `NaN` 是最常见的来源。
+2. **改普通对象的属性不会触发 React 重渲染。** 必须走 `useState` + `useEffect` 订阅一个外部 store。
+3. **桩会把错误假设写进测试。** 0.18.3 的两个 bug 正是因为测试桩按代码的假设搭，才一路全绿。所以这里的接线测试对着**真实的** loader、registry、subprocess 实现跑，另有一条真机端到端套件。
 
 </details>
 
@@ -477,116 +476,86 @@ export function applyRemoteDecorator(proto, name, decorator) {
 ## 📁 目录与测试
 
 ```bash
-npm test                # 三个一起跑
-node test/smoke.js      # 检测核心，零依赖
-node test/wiring.mjs    # 官方通道接线，需要 DSH 工具链
-node test/client-exec.mjs   # 真正执行并渲染浏览器半边，需要 react
+npm test              # 四个套件，430 条断言
+npm run verify:dsh    # 真机端到端：装进临时 DSH、启动、调 RPC、用无头 Chrome 打开页面
 ```
+
+| 套件 | 覆盖什么 | 需要 |
+|---|---|---|
+| `test/smoke.js` | 检测核心：四种来源、四种状态、harness 预设、软链与嵌套、离线与缓存、参数校验、进程边界的守卫（`gitArgs`）、DSH 适配器的契约 | 无（内存文件系统 + 桩 shell） |
+| `test/cli.mjs` | 真实临时目录 + 真实 git + 本地 `file://` 远端：状态判定、注入尝试、缓存、三种输出、状态栏与 hook、Node 适配器（含进程组超时） | git |
+| `test/wiring.mjs` | 对着**真实的** DSH 工具链：loader 校验器、registry 注册、真实扫描结果过 wire schema、`subprocess` 上真跑 git、各打包形态的版本与命名一致、SkillHub 发布预检要求的字段 | 本机装有 DSH 0.2 |
+| `test/client-exec.mjs` | 真正执行并渲染浏览器半边：模块表、codec、真实 registry 接受挂载、真实扫描结果画进徽标与面板、会话 cwd 桥接 | react |
+| `test/e2e-dsh.mjs` | 真机：`dsh plugin add` → 启动 → RPC → 无头 Chrome | `dsh`、可选 Chrome |
+
+缺工具链的套件打印 `SKIP` 并以 0 退出，所以新克隆 `npm test` 总能跑。`wiring.mjs` 会自己找 DSH 的安装位置（`$DSH_DEPLOYMENT_ROOT`、PATH 上的 `dsh`、Homebrew 前缀、`npm root -g`、`./node_modules`）；Node 22.15 以下没有解析钩子，需要把 DSH 的包链接进 `./node_modules`。
+
+**`npm run verify:dsh` 做什么、不做什么。** 它在系统临时目录里建一个一次性的 `DSH_HOME`，把当前 checkout 装进去，种一个落后版本的技能，启动 web profile，通过 profile 自己的 RPC 通道调用 `skillsWatch/list`，再用无头 Chrome 打开页面确认客户端半边确实加载并发出了同一个调用。它**不读写 `~/.dsh`**、不使用任何账号、不开窗口，结束时把自己启动的进程和目录全部清掉。
 
 <details>
 <summary><b>文件结构</b></summary>
 
 ```
-package.json                 包元数据：exports / dsh.bundle / dsh.client
-cordis.patch.yml             profile bundle 的行声明
+package.json                 包元数据：exports / bin / files / dsh.bundle / dsh.client
+cordis.patch.yml             DSH profile bundle 的行声明
+.claude-plugin/              Claude Code 插件清单 + 市场
+.codex-plugin/               Codex 插件清单
+.agents/plugins/             Codex 市场
+skills/skills-watch/         ★ Agent Skill —— 唯一的一份实现
+  SKILL.md
+  scripts/scan.js            检测核心（注入 fs / shell，可独立测试）
+  scripts/sources.js         来源记录与插件登记的读取
+  scripts/validate.js        repo / ref 的白名单
+  scripts/node.js            Node 的 fs / shell 适配器
+  scripts/skills-watch.mjs   CLI
 lib/
-  scan.js                    检测核心：扫描、git ls-remote、描述压缩（可独立测试）
-  index.js                   Host 服务：TypertRemoteService + 手动登记 Remote 的 list()
+  scan.js                    转发 skills/…/scripts/scan.js
+  shell.js                   DSH 的 subprocess 适配器（期限、结果形状）
+  index.js                   Host 服务
   typert.host.js             Host manifest（exports["./typert"]）
   typert.remote-client.js    客户端 descriptors（exports["./remote"]）
   client.js                  浏览器半边：徽章 + 面板（exports["./client"]）
-test/
-  smoke.js                   检测核心冒烟测试（零依赖）
-  wiring.mjs                 官方通道接线测试（需 DSH 工具链）
-  client-exec.mjs            浏览器半边的执行与渲染测试（需 react）
-plugin/
-  host.js / client.js        动态插件版本（见下）
+bin/skills-watch.js          npm bin
+test/                        上表五个套件 + toolchain.mjs（定位 DSH 安装）
 ```
 
 </details>
 
 <details>
-<summary><b>三个测试各自覆盖什么</b></summary>
-
-**`test/smoke.js`** 用 stub 顶替 `ctx.fs` / `ctx.shell`，覆盖四种状态、YAML 块标量与嵌套解析、中英文描述压缩、根目录去重与排序、**根目录解析**（`.git` 向上查找、`DSH_HOME` / `DSH_AGENTS_HOME` / `DSH_BUNDLED_SKILL_DIR`、`roots` 替换 / `extraRoots` 追加 / `~` 展开、默认不含 `~/.claude/skills`）、**`absent` 与 `unreadable` 的区分**（目录不存在 vs 存在但列不出来），**逐次调用的 cwd**（项目根跟随会话、换工作区重新解析、同工作区复用缓存），以及几条接口契约（`GIT_TERMINAL_PROMPT`、`command`/`workdir` 而非 `argv`/`cwd`、返回值可 JSON 序列化）。零依赖，stub 自己掌管文件系统，不碰真实机器。58 条断言。
-
-> [!NOTE]
-> fs 桩按**实测的真实适配器**写：`resolve()` 对不存在的路径也会成功（它只解析、不 stat），`listDir()` 对不存在的目录抛 `not found`，而 `stat()` 返回 `undefined` 才是「不存在」的依据。桩一旦写成「`resolve` 抛错即不存在」，`absent` 分支就永远不会在真实运行时触发，测试却仍然全绿 —— 这已经发生过一次。
-
-**`test/wiring.mjs`** 用**真实的** `@deepseek-ai/dsh-typert-loader` 校验 Host manifest、用真实的 `remoteMethods()` 确认手动装饰器确实登记了 Remote 标记、校验 `request` 参数的 codec 与结果 schema（含 `projectRoot`）、核对客户端描述符与 package.json 接线、并解析 `cordis.patch.yml` 确认行与包名一致。34 条断言。这三个包从本包解析不到时会打印 SKIP 并以 0 退出，所以新克隆无需配置即可只跑 smoke。
-
-**`test/client-exec.mjs`** 补的是**执行路径**，因为上面两个只校验形状：v0.18.2 就是靠形状检查全绿却仍然启动失败。它在一个只有 `window` 的裸上下文里求值 `lib/client.js`、给 factory 一个**只提供平台模块表**的 `require`（其余 id 一律抛加载器原话 `missed the module table`）、用桩服务调用 `apply()` 并 await 挂载 effect 跑通 `$mount` 与首次轮询、用 Host 真正收到的 descriptor 调 codec 的 `parse()`（正例反例都验）、最后用 `react-dom/server` **真的渲染**徽章与面板，并模拟点击把面板打开、再点开折叠的空根目录。52 条断言，覆盖到具体的文案（`1 behind`、两个 SHA、`check failed`）。解析不到 react 时打印 SKIP 并以 0 退出。
-
-它的桩刻意按**运行时真实契约**搭，而不是按代码的假设搭 —— v0.18.3 的两个 bug 恰恰是因为桩把错误假设写进了测试，才一路全绿：
-
-- namespace 只经 `ctx.reflect.get("remote.skillsWatch")` 提供；`ctx.remote.skillsWatch` 是**抛异常的 getter**，谁用它谁立刻失败
-- `list()` 返回真实的 Result 信封 `{ ok: true, value }`，不是裸快照
-- 另有三个失败场景：`$mount` 拒绝、namespace 未挂载、`{ ok: false, error }` 失败信封 —— 三者都必须显示成**可见的错误**，不得被当成干净的空结果
-
-本地要跑 wiring 与 client-exec，把工具链链接进来：
+<summary><b>发布前</b></summary>
 
 ```bash
-mkdir -p node_modules/@deepseek-ai
-ln -s /path/to/deployment/node_modules/@deepseek-ai/dsh-typert-loader  node_modules/@deepseek-ai/
-ln -s /path/to/deployment/node_modules/@deepseek-ai/dsh-typert-protocol node_modules/@deepseek-ai/
-ln -s /path/to/deployment/node_modules/zod node_modules/
-ln -s /path/to/deployment/node_modules/yaml node_modules/
-ln -s /path/to/deployment/node_modules/react node_modules/
-ln -s /path/to/deployment/node_modules/react-dom node_modules/
+npm test && npm run verify:dsh
+npm pack --dry-run                         # 21 个文件，含全部打包形态
+claude plugin validate .                   # Claude Code 的清单检查
+claude plugin tag                          # 建一个 skills-watch--v<version> 的 git tag
+skillhub publish skills/skills-watch --dry-run   # SkillHub 的发布预检，本地跑，不联网
 ```
 
-`client-exec.mjs` 用 `react-dom/server` 渲染，能覆盖组件逻辑、slot 注册与 store 行为，但它不模拟真实浏览器：`<style>` 标签的注入、真实 slot 宿主给的 props、以及 DSH 客户端运行时本身都不在其中。**真实部署里的渲染仍要靠手动开一次页面确认。**
+版本号出现在六处，`test/wiring.mjs` 会核对它们一致：`package.json`、`SKILL.md` 的 `version` 与 `metadata.version`、`.claude-plugin/plugin.json`、`.claude-plugin/marketplace.json`、`.codex-plugin/plugin.json`。
 
 </details>
 
 <details>
-<summary><b>面板行为细节</b></summary>
+<summary><b>上架到 SkillHub（skillhub.cn）</b></summary>
 
-**描述压缩**：SKILL.md 的 `description` 通常是一句作用说明 + 一大段触发词列表。面板只显示作用句：
+`skills/skills-watch/` 可以原样发布到 SkillHub。它的 `skillhub publish` 预检要求 `SKILL.md` 头部带三个字段，`test/wiring.mjs` 盯着它们：
 
-1. 遇到触发词标记就截断（`Use when` / `当用户说` / `触发场景` / `Triggers on` / `注意：` …）
-2. 取第一句（中文断 `。！？；`，英文断 `. ! ? ;`）
-3. 封顶 `maxSummary` 字符，英文退到词边界
-4. 完整原文保留在悬停提示里
+| 字段 | 值 | 说明 |
+|---|---|---|
+| `slug` | `skills-watch` | 平台内全网唯一；**提交后不可改**，所以与 `name`、文件夹名保持一致 |
+| `version` | 与 `package.json` 相同 | SemVer |
+| `displayName` | `Skills Watch（技能更新巡检）` | 对外展示名 |
 
-**来源行**：只显示真正贡献了 skill 的根目录，其余折叠成 `+ N others` 按钮。悬停列出完整路径与原因，点击就地展开。原因分四种：
+另有可选的 `summary` / `license` / `homepage`。多出来的字段不影响别的 agent：Agent Skills 只要求 `name` 和 `description`，`npx skills` 的安装器读的是真正的 YAML，多余的顶层字段直接忽略。
 
-| 原因 | 含义 |
-|---|---|
-| `absent` | 目录不存在 |
-| `unreadable` | 目录存在但读不了 |
-| `duplicate` | 目录里的 skill 已被靠前的根目录加载过 |
-| `no skills` | 目录存在但没有 SKILL.md |
-
-**纯文本版界面**（截图的无图替代，终端 / 无图环境可读）：
-
-```
-┌──────────────────────────────────────────────────────────┐
-│ skills-watch                          checked 21:51:07 × │
-│ 14 skills · 2 managed · 12 unmanaged · 1 behind · 1 up to date │
-│ from  personal/.dsh/skills 11 · ~/.agents/skills 3 · + 3 others │
-├──────────────────────────────────────────────────────────┤
-│ ⬆️  knap                       behind upstream            │
-│    local 62f144d → remote 8ccef29                        │
-│ ✅  humanizer         v3.0.0   up to date                │
-│    9862685 · blader/humanizer                            │
-│ ❓  adversarial-review v1.1.1  unmanaged                  │
-├──────────────────────────────────────────────────────────┤
-│ 14 shown                            [Check now] [Close]  │
-└──────────────────────────────────────────────────────────┘
+```bash
+skillhub publish skills/skills-watch --dry-run              # 本地预检，不联网
+skillhub login --key <skh_…> --host https://api.skillhub.cn   # Token 在 skillhub.cn 个人中心 → API keys；要先完成实名认证
+skillhub publish skills/skills-watch --changelog "首次发布"   # 提交后进入 pending_review 审核
 ```
 
-</details>
-
-<details>
-<summary><b><code>plugin/</code> 是什么</b></summary>
-
-动态 Cordis Package 的源码 —— 在 DSH 会话里通过 `cordis_define` + `cordis_run` 加载的形式，与官方包**并存但独立**：动态插件的代码是**函数体**，不能 `import`，所以逻辑有一份自带副本，而不是引用 `lib/scan.js`。
-
-保留它是因为它是**唯一在真实会话里跑通过渲染的形式**（徽章、面板、点击展开、状态渲染都实测过）。官方包的 Host 逻辑由 `test/smoke.js` 覆盖、接线由 `test/wiring.mjs` 校验、组件执行与渲染由 `test/client-exec.mjs` 用 `react-dom/server` 覆盖，但**官方包形态在真实部署里的渲染仍未验证过** —— 那需要实际开一次页面。
-
-> [!WARNING]
-> 安装官方包后，动态版本应当停用，避免两个徽章。
+上传的是 `skills/skills-watch/` 下的全部文件（`SKILL.md` + `scripts/`，共 6 个，约 97 KB）。发布并通过审核后，别人用 `skillhub install skills-watch --dir <skills 目录>` 安装。更新时 `slug` 不变、改 `version`，再发一次。
 
 </details>
 

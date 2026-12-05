@@ -10,3 +10,9 @@ Thumbs.db
 
 # Local install of the DSH peer toolchain (link for local verification)
 node_modules/
+
+# `npm pack` output
+*.tgz
+
+# State of the Mimosa security hook, written into whichever repo it scans
+.mimosa/

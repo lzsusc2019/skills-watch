@@ -1,6 +1,70 @@
 # Changelog
 
-版本号对应动态 Cordis Package 的迭代。每个 Package ID（`pkg-N`）是一个不可变版本。
+从 0.19.0 起版本号对应 npm 包的发布。此前的版本号对应动态 Cordis Package 的迭代，每个 Package ID（`pkg-N`）是一个不可变版本。
+
+## [0.19.0] — 2026-12-05
+
+三件事：**适配 DSH 0.2.x**（0.18.5 在 0.2 上根本加载不了）、**真正修掉命令注入**、**从 DSH 专用变成跨 harness** —— 同一个仓库现在是 DSH 插件、Claude Code 插件、Codex 插件、Agent Skill 和一个 CLI。
+
+每一处「真机上坏了、测试却全绿」的修复，都是先把插件装进一个**临时 `DSH_HOME`** 里跑出来的，而不是读代码猜出来的。
+
+### Breaking
+
+- **要求 DSH 0.2.x。** 0.1 不再支持：codec 的形状、跑子进程的接口、会话列表的状态都变了。
+- Host 服务的依赖从 `inject: ['fs', 'shell']` 变为 `inject: ['fs', 'subprocess']`。
+- 检测核心搬到了 `skills/skills-watch/scripts/`（它现在是可以被单独拷走的 Agent Skill）；`lib/scan.js` 只做转发。
+- 核心对 shell 的契约从「命令字符串」变为 **argv**：`run(argv, { workdir, timeoutMs, env })`。
+- DSH 插件的默认扫描范围不变（只有 DSH 的目录）；CLI 的默认是全部 harness（`--targets all`）。
+- **删除了 `plugin/`**（0.1 时代的动态 Cordis Package，v0.17 留下的归档）。它还在用 0.2 里不存在的 `shell.run()`，并且带着正式包已经修掉的命令注入。要查旧实现请看 git 历史（`3b0f169`）。
+
+### Fixed — DSH 0.2.x
+
+- **Typert manifest 被真实的 loader 拒绝。** 0.2 要求每个 strict codec 带 `create()` 工厂，`{ mode, typeSymbol, schema }` 这种 0.1 的写法直接报 `parameter codec has no create() factory`。Host 侧改为用协议包自带的 `createTypertRemoteInfo` 装配；客户端内联的描述符同步改成 `{ mode, typeSymbol, create, decode }`。
+- **git 在 DSH 进程里根本跑不起来。** 0.1 的 `shell.run(spec)` 在 0.2 里不存在，实测回包里每一行都是 `git could not be run: service.run is not a function`。改用 0.2 的 `ctx.subprocess.spawn({ argv })`。
+- **徽章永远按 DSH 启动目录扫描，漏掉项目里的 skill。** 读当前会话 cwd 的桥接组件读的是 0.1 的 `state.current`，0.2 的会话列表状态里没有这个字段 —— 当前会话是作为标准属性 `sessionId` 传进来的。
+- **省略 `request` 的调用被网关拒绝。** 参数补上 `acceptsUndefined: true`；否则 Host 回 `gateway/arguments-invalid: missing "request"`。
+- `dsh.client.inject` 换成 0.2 实际存在的包（`@deepseek-ai/dsh-client-runtime`、`dsh-client-ui-slots` 已经不在了，`slots` service 现在由 `dsh-client-ui-renderer` 提供）。
+
+### Security
+
+- **修掉命令注入。** 0.18.x 把仓库地址用 `JSON.stringify()` 加引号后拼进命令字符串，再交给 shell —— 那是双引号，里面的 `$(…)` 照样会执行。而仓库地址来自 skill 文件夹里的 `.source.json`，正是被检查的对象。现在：
+  - 核心只产出 argv，从不拼命令字符串；
+  - CLI 用 Node 的 `spawn` 直接传 argv，DSH 插件用 `ctx.subprocess.spawn({ argv })` —— 文档原话 *"Never shell-interpreted here"*；
+  - 仓库地址和 ref 先过白名单（`validate.js`），不通过的既不执行也不回显进结果。
+- **进程这一端也只肯启动 git。** 两个适配器（Node 的 `spawn` 与 DSH 的 `subprocess`）在启动任何进程之前都先问 `validate.js` 的 `gitArgs()`：换成别的程序、非字符串、NUL 字节或超长参数，一律拒绝。此前这一端什么都不检查，安全性完全依赖调用方；Node 那边现在还显式写了 `shell: false`。
+- 真实验证：一个带 `$(touch pwned)` 的 `.source.json` 得到的是 `unknown` + 原因，`pwned` 文件不存在；带空格、中文、引号、`$`、反引号的参数都只是参数；让适配器启动 `sh` 会被直接拒绝。
+
+### Added
+
+- **Agent Skill + CLI。** `skills/skills-watch/` 是一份自包含的 skill；`skills-watch` 命令（`npm i -g @lzsusc2019/skills-watch`）有三种输出（文本 / `--json` / `--markdown`），另有 `statusline` 和 `hook session-start` 两个不阻塞的接口，读缓存的扫描结果、过期了在后台重扫。
+- **Claude Code 与 Codex 的插件打包**：`.claude-plugin/`、`.codex-plugin/`、`.agents/plugins/`。npm 包的 `files` 把它们一起带上，`npm pack` 出来是一个完整的包。
+- **可以直接上架 SkillHub（skillhub.cn）**：`SKILL.md` 头部补上它的发布预检要求的 `slug` / `version` / `displayName`，另有可选的 `summary` / `homepage`。`skillhub publish skills/skills-watch --dry-run` 通过。这几个字段对别的 agent 没有影响（`npx skills` 的安装器用真正的 YAML 解析，只强制 `name` 和 `description`）。
+- **四种来源记录。** 过去只认作者自己项目里的 `.source.json`，别的机器上几乎所有 skill 都是 `unmanaged`。现在按顺序认：插件登记（Claude Code / ZCode / Codex）、`.source.json`、skills CLI 的锁文件、技能所在的 git 仓库。
+- **跨 harness 的目录预设**（`dsh` / `claude` / `codex` / `zcode` / `agents`），软链接镜像（一个文件夹、多个 harness 都在读）、`@ns/<name>` 嵌套布局、`$CODEX_HOME/skills/.system` 这类隐藏命名空间。
+- **`manager` 字段**回答「这个怎么更新」：`npx skills update`、`/plugin update`、`git pull`……
+- 报告按问题优先排序（`behind` → `unknown` → `up_to_date` → `unmanaged`）；远端检查失败只缓存 5 分钟（网络通常自己会恢复）。
+- `--offline`、`--refresh`、`--no-cache`、`--strict`、`--max-age`。
+
+### Added — 测试
+
+- `test/cli.mjs`（78 条）：真实临时目录、真实 git、本地 `file://` 远端的端到端。
+- `test/wiring.mjs` 重写（92 条）：对着**真实的** loader 校验器与 registry 注册、真实扫描结果过 wire schema 并比对字段集合、`subprocess` 适配器在 DSH 自己的本地实现上真跑 git（含带空格与中文的路径、超时后进程确实被清理）、`npm pack` 内容、各打包形态的版本与命名一致、SkillHub 发布预检要求的字段。
+- `test/client-exec.mjs` 扩到 80 条：客户端内联的描述符与 Host manifest 逐字段一致、挂载的贡献对象被真实的 registry 接受、真实扫描结果经 `decode()` 画进徽章与面板、会话 cwd 桥接。
+- `test/e2e-dsh.mjs`（`npm run verify:dsh`，16 项）：一次性 `DSH_HOME` → `dsh plugin add` → 启动 → 经 profile 自己的 RPC 通道调用 → 无头 Chrome 打开页面。不碰 `~/.dsh`，不用账号。
+- `test/toolchain.mjs`：自动定位本机的 DSH 安装（`$DSH_DEPLOYMENT_ROOT`、PATH 上的 `dsh`、Homebrew 前缀、`npm root -g`、`./node_modules`）。
+
+### Verified
+
+- `npm test`：180 + 78 + 92 + 80 = **430 条断言**。
+- `npm run verify:dsh`：**16 项**。真实的 DSH 0.2.2-rc.1 里：插件被 `dsh plugin add` 装上并注册进 bundle；profile 带着它启动；`skillsWatch/list` 经真实网关返回；种下的技能（本地 git 仓库在带空格和中文的路径下）被正确判为 `behind`；真实 Chrome 加载的页面自己发出了同一个调用并得到 200，没有任何异常或相关报错。
+- 真实机器上的 CLI：65 个 skill、19 个插件（来自插件的 46 个），跨 DSH / Claude Code / Codex / ZCode / `~/.agents/skills`。
+- 用真实的 Claude Code CLI（2.1.326）和 Codex CLI（0.165.0）在**临时的配置目录**里从本地路径装了一遍：两边都装得上、版本 0.19.0、skill 被识别。`claude plugin validate .` 通过。
+- SkillHub 的官方 CLI（2026.7.29）的发布预检：`skillhub publish skills/skills-watch --dry-run` → `✓ Dry-run passed: skills-watch@0.19.0`。**尚未正式发布**（需要先注册、实名认证并登录）。
+
+### 已知限制
+
+- **徽章在「已开始的会话」头栏里的实际样子没有亲眼看到。** 它所在的 slot 是会话作用域的，空白会话的头栏不渲染它（官方的其它头栏工具同样不出现）；临时实例没有账号，开不了会话。能验证的都验证了：模块加载、slot 注册、`$mount` 过真实 registry、真实网关往返；组件本身由 `client-exec` 用真实 React 渲染。
+- Codex 里 `codex plugin list` 的 `available` 列表对 local 源的插件是空的，但 `codex plugin add skills-watch@skills-watch` 能装。
 
 ## [0.18.5] — 2026-09-12
 

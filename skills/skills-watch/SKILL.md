@@ -1,0 +1,85 @@
+---
+name: skills-watch
+description: Check which installed agent skills and plugins have fallen behind their upstream, and say how each one is updated. Use when the user asks which skills are outdated, wants to update, audit or clean up skills or plugins, or mentions skills-watch / 技能更新 / 检查技能版本.
+license: MIT
+compatibility: Requires Node.js 18+ and git. Upstream checks need network access; --offline works without it.
+slug: skills-watch
+displayName: Skills Watch（技能更新巡检）
+version: "0.19.0"
+summary: 只读巡检本机已安装的 Agent 技能与插件，指出哪些落后于上游、各自该怎么更新；不会自动安装、更新或删除任何东西。
+homepage: https://github.com/lzsusc2019/skills-watch
+metadata:
+  author: lzsusc2019
+  version: "0.19.0"
+---
+
+# skills-watch
+
+Report which installed agent skills and plugins have fallen behind the version
+they were installed from, and what would update each one. It only reads:
+nothing here updates, installs or deletes anything.
+
+## Run
+
+The script is in this skill's folder (the one containing this file):
+
+```bash
+node scripts/skills-watch.mjs                 # readable report
+node scripts/skills-watch.mjs --json          # full result, for exact values
+node scripts/skills-watch.mjs --markdown      # a table to paste into the answer
+```
+
+It runs from any directory; `--cwd <dir>` reports on another project. Other
+flags: `--targets claude,codex` (only these harnesses; default `all`),
+`--root <dir>` (only this folder), `--offline` (no network), `--no-plugins`,
+`--no-git`, `--help`.
+
+Exit code 0 means the scan ran — it is 0 even when skills are behind. 2 means
+the scan itself failed; the reason is on stderr.
+
+## Read the result
+
+Every row is in one of four states:
+
+| State | Meaning |
+|---|---|
+| `behind` | The upstream moved on since the skill was installed. |
+| `up_to_date` | Installed from the current upstream commit or version. |
+| `unknown` | Managed, but the check could not be made — offline, a private repository, a record with no commit. `detail` says which. |
+| `unmanaged` | Nothing on disk says where this skill came from, so there is nothing to compare. |
+
+`manager` names what installed the skill and therefore what updates it:
+`skills-watch` (a `.source.json`), `skills CLI` (`npx skills`), `git`, or
+`claude-code` / `zcode` / `codex` (a plugin). `harness` lists which agents can
+see the skill. `dirty: true` means its folder has local modifications.
+
+## Answer
+
+1. Lead with what is behind: the name, what it is compared with
+   (`localSha` → `remoteSha`, or the two versions for a plugin), and the command
+   that updates it, taken from `manager`.
+2. Then `unknown`, each with its reason. A private repository or a missing
+   commit is for the user to fix — say that; do not call the skill outdated.
+3. Summarise `unmanaged` as a count unless the user asks for the list. If
+   nothing is managed at all, say how a skill becomes trackable (below).
+4. Never update, reinstall or delete anything on your own. Give the commands;
+   run them only when the user asks.
+5. If the question was about one skill, answer about that one.
+
+"Behind" means the tracked upstream commit differs from the installed one. For
+a skill inside a repository that holds many skills, a commit to another skill is
+enough — say "its repository moved", not "this skill changed".
+
+## Making a skill trackable
+
+- `npx skills add <owner/repo>` records the source and commit in a
+  `.skill-lock.json` (project) or `~/.agents/.skill-lock.json` (global).
+- Keep skills in a git repository that has a URL remote.
+- Write `.source.json` beside `SKILL.md`:
+  `{"repo": "owner/repo", "ref": "HEAD", "local_sha": "<full commit id>", "synced_at": "<ISO date>"}`.
+
+## If it does not run
+
+`node: command not found` — tell the user Node.js 18+ is required, and stop.
+Exit code 2 — show the stderr line. No skills found — check `--cwd`, and read
+`roots` from `--json` to see which folders were looked at.

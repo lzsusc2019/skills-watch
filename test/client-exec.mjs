@@ -21,17 +21,25 @@
  *      have caught the v0.18.1 `require("zod")` failure;
  *   3. call apply() against stub `slots` / `remote` / `effect` services and let
  *      the mount effect run, which drives ctx.remote.$mount + the first poll;
- *   4. exercise the codecs through the descriptors the Host actually receives;
+ *   4. exercise the codecs through the descriptors the Host actually receives,
+ *      and hand the mounted contribution to the real DSH 0.2.x registry;
  *   5. really render both slot components with react-dom/server and assert on
- *      the markup, including the panel after simulating a badge click.
+ *      the markup, including the panel after simulating a badge click;
+ *   6–7. make a failed mount and a failed Result envelope visible in the UI;
+ *   8. push a scan of a real directory — the actual detection core — through
+ *      the client codec into a fresh instance, and assert on what it draws;
+ *   9. hand the badge the props its slot really passes, and check that the
+ *      open session's working directory reaches the Host.
  *
  * Skips (exit 0) when react cannot be resolved, mirroring test/wiring.mjs.
  */
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import vm from "node:vm";
+import { loadToolchain } from "./toolchain.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 // SKILLS_WATCH_ROOT lets this test run against an installed copy instead of the
@@ -307,21 +315,39 @@ check("the first poll reached skillsWatch.list", listCalls.length === 1, "list()
 const desc = mounted[0] && Array.isArray(mounted[0].descriptors) ? mounted[0].descriptors[0] : undefined;
 check("the mounted payload carries one descriptor", desc !== undefined);
 
+// Kept for the sections below: 4b registers the whole mounted contribution,
+// and 6 decodes a real reply with the result codec the gateway would use.
+let reqCodec;
+let resCodec;
+
 if (desc !== undefined) {
 	check("mounted descriptors keep the package id", mounted[0].package === pkg.name, JSON.stringify(mounted[0].package));
 
-	const reqCodec = desc.parameters && desc.parameters[0] && desc.parameters[0].codec;
-	const resCodec = desc.result;
+	reqCodec = desc.parameters && desc.parameters[0] && desc.parameters[0].codec;
+	resCodec = desc.result;
 
-	check('the request codec declares mode "strict"', reqCodec && reqCodec.mode === "strict");
-	check("the request codec exposes parse()", reqCodec && reqCodec.schema && typeof reqCodec.schema.parse === "function");
-	check("the result codec exposes parse()", resCodec && resCodec.schema && typeof resCodec.schema.parse === "function");
+	// DSH 0.2 refuses a strict codec that has no create() factory ("… has no
+	// create() factory"). v0.18.5 shipped `{ mode, typeSymbol, schema }`, which
+	// is what kept its whole client half from mounting. The registry checks for
+	// the factory and calls nothing; the client gateway calls result.decode().
+	check('the request codec is strict and typed', reqCodec && reqCodec.mode === "strict" && typeof reqCodec.typeSymbol === "string");
+	check("the request codec has a create() factory", reqCodec && typeof reqCodec.create === "function");
+	check('the result codec is strict and typed', resCodec && resCodec.mode === "strict" && typeof resCodec.typeSymbol === "string");
+	check("the result codec has a create() factory", resCodec && typeof resCodec.create === "function");
+	check("the result codec has the decode() the client gateway calls", resCodec && typeof resCodec.decode === "function");
 
-	if (reqCodec && reqCodec.schema && typeof reqCodec.schema.parse === "function") {
+	const reqSchema = reqCodec && typeof reqCodec.create === "function" ? reqCodec.create() : undefined;
+	const resSchema = resCodec && typeof resCodec.create === "function" ? resCodec.create() : undefined;
+	check("create() hands back a validator with parse(), with no library behind it",
+		reqSchema && typeof reqSchema.parse === "function" && resSchema && typeof resSchema.parse === "function");
+	// Where the 0.1 gateway looked: the same validator, so both shapes hold.
+	check("the 0.1 `schema` alias is the same validator", reqCodec.schema === reqSchema && resCodec.schema === resSchema);
+
+	if (reqSchema && typeof reqSchema.parse === "function") {
 		let parsed;
 		let threw = false;
 		try {
-			parsed = reqCodec.schema.parse({ cwd: "/work" });
+			parsed = reqSchema.parse({ cwd: "/work" });
 		} catch (err) {
 			threw = true;
 		}
@@ -329,29 +355,98 @@ if (desc !== undefined) {
 
 		let emptyOk = true;
 		try {
-			const empty = reqCodec.schema.parse(undefined);
+			const empty = reqSchema.parse(undefined);
 			emptyOk = empty !== null && typeof empty === "object" && empty.cwd === undefined;
 		} catch {
 			emptyOk = false;
 		}
 		check("the request codec tolerates an absent request", emptyOk);
 
-		const rejection = throwsWith(() => reqCodec.schema.parse({ cwd: 5 }), "request.cwd");
+		const rejection = throwsWith(() => reqSchema.parse({ cwd: 5 }), "request.cwd");
 		check("the request codec rejects a non-string cwd", rejection === true, rejection === true ? undefined : String(rejection));
 	}
 
-	if (resCodec && resCodec.schema && typeof resCodec.schema.parse === "function") {
+	if (resSchema && typeof resSchema.parse === "function") {
 		let normalized;
 		let threw = false;
 		try {
-			normalized = resCodec.schema.parse(FIXTURE);
+			normalized = resSchema.parse(FIXTURE);
 		} catch (err) {
 			threw = true;
 		}
 		check("the result codec accepts a well-formed snapshot", !threw && normalized && normalized.skills.length === 4, threw ? "threw" : undefined);
 
-		const rejection = throwsWith(() => resCodec.schema.parse({ skills: [], roots: [], summary: {}, polledAt: 1 }), "polledAt");
+		const rejection = throwsWith(() => resSchema.parse({ skills: [], roots: [], summary: {}, polledAt: 1 }), "polledAt");
 		check("the result codec rejects a malformed snapshot", rejection === true, rejection === true ? undefined : String(rejection));
+
+		// The gateway hands the reply to decode(), not to parse().
+		check("decode() returns the validated snapshot",
+			JSON.stringify(resCodec.decode(FIXTURE)) === JSON.stringify(normalized));
+		const decodeRejects = throwsWith(() => resCodec.decode({ skills: "nope" }), "result.skills");
+		check("decode() refuses a malformed reply", decodeRejects === true);
+	}
+}
+
+// ── 4b. The mounted contribution through the real browser-side registry ────
+// `$mount()` first hands the contribution to `ctx.typert.remotes.register` —
+// the same TypertRegistry code that refuses an old-shaped codec on the Host.
+// Run the exact object this client mounted through the real one.
+{
+	const dsh = await loadToolchain();
+	if (!dsh || dsh.outdated) {
+		console.log("  SKIP  real-registry check (DSH 0.2.x is not installed here)");
+	} else {
+		const ctx = new dsh.Context();
+		await ctx.plugin(dsh.registry.TypertRegistry);
+		let dispose;
+		let refused = null;
+		try {
+			dispose = ctx.typert.remotes.register(mounted[0]);
+		} catch (err) {
+			refused = err;
+		}
+		check("the real DSH 0.2.x registry accepts the contribution the client mounted",
+			refused === null && typeof dispose === "function",
+			refused === null ? undefined : String(refused.message));
+		if (typeof dispose === "function") {
+			check("it lands as the skillsWatch/list endpoint",
+				JSON.stringify(ctx.typert.remotes.list().map((d) => d.namespace + "/" + d.method)) === '["skillsWatch/list"]',
+				JSON.stringify(ctx.typert.remotes.list().map((d) => d.id)));
+			dispose();
+		}
+		await ctx.stop?.();
+	}
+}
+
+// ── 4c. The inlined descriptors against the canonical ones ─────────────────
+// The client inlines its descriptors by hand — the module loader serves only
+// the `./client` export, so it cannot import lib/typert.remote-client.js — and
+// a hand-made copy drifts. Compare every field but the codecs with the Host
+// manifest, which the real toolchain has already validated.
+{
+	/** JSON with object keys sorted, so key order is not a difference. */
+	const stable = (value) => Array.isArray(value)
+		? value.map(stable)
+		: value && typeof value === "object"
+			? Object.fromEntries(Object.keys(value).sort().map((key) => [key, stable(value[key])]))
+			: value;
+	const shape = (d) => JSON.stringify(stable({
+		id: d.id, service: d.service, namespace: d.namespace, method: d.method,
+		invocation: d.invocation, sourceLocation: d.sourceLocation,
+		parameters: d.parameters.map(({ codec, ...rest }) => rest),
+	}));
+	let hostInv;
+	try {
+		hostInv = (await import(pathToFileURL(join(root, "lib/typert.host.js")).href)).default.invocations[0];
+	} catch (err) {
+		console.log("  SKIP  descriptor drift check (the Host manifest needs the DSH toolchain linked: " + String(err.message).slice(0, 120) + ")");
+	}
+	if (hostInv !== undefined && desc !== undefined) {
+		check("the descriptors the client mounts match the Host manifest field for field",
+			shape(desc) === shape(hostInv), shape(desc) + "\n          vs " + shape(hostInv));
+		check("client and Host name the same types on the wire",
+			desc.parameters[0].codec.typeSymbol === hostInv.parameters[0].codec.typeSymbol
+			&& desc.result.typeSymbol === hostInv.result.typeSymbol);
 	}
 }
 
@@ -603,6 +698,215 @@ if (panel && typeof panel.Component === "function") {
 			"markup: " + markup.slice(0, 260),
 		);
 	}
+}
+
+// ── 8. A real scan, through the client codec, into the UI ──────────────────
+// Everything above renders hand-written fixtures. Here the detection core —
+// the module the DSH Host and the CLI both run — scans a real directory, and
+// its output travels the way the gateway carries it: inside the Result
+// envelope, with the value passed through result.decode(). A change in what
+// the core emits then shows up as a change in what the panel says.
+{
+	const tmp = mkdtempSync(join(tmpdir(), "skills-watch-client-exec-"));
+	let real = null;
+	try {
+		const skillsDir = join(tmp, "skills");
+		const put = (name, source) => {
+			mkdirSync(join(skillsDir, name), { recursive: true });
+			writeFileSync(join(skillsDir, name, "SKILL.md"),
+				"---\nname: " + name + "\ndescription: Skill " + name + " for the real-scan check.\n---\n\n# " + name + "\n");
+			if (source) writeFileSync(join(skillsDir, name, ".source.json"), JSON.stringify(source));
+		};
+		put("alpha", { repo: "https://github.com/example/alpha.git", ref: "main", local_sha: "1".repeat(40) });
+		put("beta", { repo: "https://github.com/example/beta.git", ref: "main", local_sha: "3".repeat(40) });
+		put("gamma", null);
+		put("delta", { repo: "https://github.com/example/delta.git", ref: "main", local_sha: "4".repeat(40) });
+
+		// Upstream answers without the network: alpha moved on, beta did not,
+		// delta is unreachable. gamma has no record and sits in no repository.
+		const upstream = new Map([
+			["https://github.com/example/alpha.git", "2".repeat(40)],
+			["https://github.com/example/beta.git", "3".repeat(40)],
+		]);
+		const shell = {
+			async run(argv) {
+				const [file, ...args] = argv;
+				if (file !== "git") return { exitCode: 127, stdout: "", stderr: "not found", timedOut: false };
+				if (args[0] === "ls-remote") {
+					const sha = upstream.get(args[1]);
+					return sha
+						? { exitCode: 0, stdout: sha + "\t" + args[2] + "\n", stderr: "", timedOut: false }
+						: { exitCode: 128, stdout: "", stderr: "fatal: remote unreachable", timedOut: false };
+				}
+				return { exitCode: 1, stdout: "", stderr: "", timedOut: false };
+			},
+		};
+		const core = await import(pathToFileURL(join(root, "skills/skills-watch/scripts/scan.js")).href);
+		const adapters = await import(pathToFileURL(join(root, "skills/skills-watch/scripts/node.js")).href);
+		real = await core.createScanner({
+			fs: adapters.createNodeFs(),
+			shell,
+			env: {},
+			config: { roots: [skillsDir], project: join(tmp, "project"), plugins: false },
+		}).poll({});
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+
+	const tally = {};
+	for (const row of real.skills) tally[row.status] = (tally[row.status] || 0) + 1;
+	check("the real core reports all four states",
+		Object.entries(tally).sort().map(([status, n]) => status + ':' + n).join(',') === 'behind:1,unknown:1,unmanaged:1,up_to_date:1',
+		JSON.stringify(tally));
+	// Problems first, then by name: what needs attention is never below the fold.
+	check("the core orders problems first",
+		real.skills.map((row) => row.name).join(',') === "alpha,delta,beta,gamma",
+		real.skills.map((row) => row.name + "=" + row.status).join(','));
+
+	const replies = [];
+	const realRegistered = [];
+	const realEffects = [];
+	const realCtx = {
+		slots: {
+			inject(name, cb) { return cb(); },
+			register(meta, Component) { realRegistered.push({ meta, Component }); return function dispose() {}; },
+		},
+		remote: {
+			async $mount() { return function dispose() {}; },
+			get skillsWatch() { throw new Error("must not be read"); },
+		},
+		reflect: {
+			get(key) {
+				if (key !== "remote.skillsWatch") return undefined;
+				return {
+					// What the client gateway resolves with: the value has been
+					// through the result codec's decode().
+					async list() {
+						const value = resCodec.decode(real);
+						replies.push(value);
+						return { ok: true, value };
+					},
+				};
+			},
+		},
+		effect(cb, label) { realEffects.push({ label, result: cb() }); },
+	};
+
+	spec.factory(requireFromTable).apply(realCtx);
+	await Promise.all(realEffects.map((e) => e.result));
+	check("a real reply passes through result.decode()", replies.length === 1 && replies[0].skills.length === 4,
+		"decoded " + replies.length + " repl(y/ies)");
+
+	const realBadge = realRegistered.find((r) => r.meta && r.meta.id === "skills-watch-badge");
+	const badgeMarkup = String(renderToStaticMarkup(ReactShim.createElement(realBadge.Component, {})));
+	check("the badge counts the real stale skill", badgeMarkup.includes("1 behind"), "markup: " + badgeMarkup.slice(0, 200));
+	check("the badge is not in a loading or error state", !badgeMarkup.includes("skills error") && !badgeMarkup.includes("skills..."),
+		"markup: " + badgeMarkup.slice(0, 200));
+
+	// The badge just rendered pushed its own click handler last.
+	const opener = clicks[clicks.length - 1];
+	opener.onClick();
+	// toggle() fires refresh() without awaiting it; give it a turn.
+	await new Promise((r) => setTimeout(r, 0));
+
+	const realPanel = realRegistered.find((r) => r.meta && r.meta.id === "skills-watch-overlay");
+	const m = String(renderToStaticMarkup(ReactShim.createElement(realPanel.Component, {})));
+	check("the panel shows the real summary", ["4 skills", "3 managed", "1 unmanaged", "1 behind", "1 up to date", "1 unchecked"]
+		.every((pill) => m.includes(pill)), "markup: " + m.slice(0, 500));
+	check("the panel lists every real skill", ["alpha", "beta", "gamma", "delta"].every((name) => m.includes(name)));
+	check("the stale row shows both real SHAs", m.includes("local 1111111 → remote 2222222"), "markup: " + m.slice(0, 600));
+	check("each state gets its label",
+		m.includes("behind upstream") && m.includes("up to date") && m.includes("check failed") && m.includes(">unmanaged<"),
+		"markup: " + m.slice(0, 800));
+	check("a skill's name tooltip says which harnesses read it", m.includes("read by custom"), "markup: " + m.slice(0, 800));
+	check("the source line names the resolved project root", m.includes("project root: " + join(tmp, "project")));
+	check("the footer counts the real rows", m.includes("4 shown"));
+}
+
+// ── 9. The badge feeds the open session's cwd to the Host ──────────────────
+// An entry of `conversation.session.header.*` receives the current Session's
+// identity as the standard prop `sessionId`, and `useSessions`, a selector hook
+// over the list state `{ ids, byId }`. The bridge inside the badge reads the
+// row's `cwd` from there. v0.18 read `state.current` — a field DSH 0.1 had and
+// 0.2 has not — so under 0.2 the badge silently polled the Host process's own
+// directory, and missed every skill installed into the open project. Effects
+// do not run under renderToStaticMarkup, so the bridge is driven here through
+// a minimal hooks shim.
+{
+	const effects = [];
+	const HookReact = Object.assign(Object.create(realReact), {
+		useState(initial) { return [typeof initial === "function" ? initial() : initial, function () {}]; },
+		useEffect(effect) { effects.push(effect); },
+	});
+	table.set("react", HookReact);
+
+	const sessionCalls = [];
+	const sessionRegistered = [];
+	const sessionCtx = {
+		slots: {
+			inject(name, cb) { return cb(); },
+			register(meta, Component) { sessionRegistered.push({ meta, Component }); return function dispose() {}; },
+		},
+		remote: {
+			async $mount() { return function dispose() {}; },
+			get skillsWatch() { throw new Error("must not be read"); },
+		},
+		reflect: {
+			get(key) {
+				if (key !== "remote.skillsWatch") return undefined;
+				return { async list(request) { sessionCalls.push(request); return { ok: true, value: FIXTURE }; } };
+			},
+		},
+		effect(cb, label) { return cb(); },
+	};
+	spec.factory(requireFromTable).apply(sessionCtx);
+	// Let the mount effect take its own first poll before the badge exists.
+	await new Promise((r) => setTimeout(r, 0));
+	const SessionBadge = sessionRegistered.find((r) => r.meta && r.meta.id === "skills-watch-badge").Component;
+	table.set("react", ReactShim);
+
+	/** Depth-first search for the element rendered by the component named `name`. */
+	function findElement(node, name) {
+		if (!node || typeof node !== "object") return null;
+		if (typeof node.type === "function" && node.type.name === name) return node;
+		for (const child of [].concat(node.props ? node.props.children ?? [] : [])) {
+			const hit = findElement(child, name);
+			if (hit !== null) return hit;
+		}
+		return null;
+	}
+	/** Render the badge once, run the effects it scheduled, and return its cwd bridge, if any. */
+	async function drive(props) {
+		effects.length = 0;
+		const bridge = findElement(SessionBadge(props), "CwdBridge");
+		if (bridge !== null) bridge.type(bridge.props);
+		for (const effect of effects.splice(0)) effect();
+		await new Promise((r) => setTimeout(r, 0));
+		return bridge;
+	}
+
+	// The SessionListState of DSH 0.2: no `current`, the row keyed by its `id`.
+	const SESSIONS = {
+		ids: ["s1", "s2"],
+		byId: { s1: { id: "s1", cwd: "/work/project" }, s2: { id: "s2" } },
+		phase: "ready",
+		projectionsBySession: {},
+	};
+	const over = (state) => (selector) => selector(state);
+
+	check("the badge renders its cwd bridge when the slot passes a session",
+		(await drive({ useSessions: over(SESSIONS), sessionId: "s1" })) !== null);
+	check("the bridge polls the Host with the open session's cwd",
+		sessionCalls.some((request) => request.cwd === "/work/project"), JSON.stringify(sessionCalls));
+	check("the mount poll, with no session known, carries no cwd",
+		sessionCalls[0] && sessionCalls[0].cwd === undefined, JSON.stringify(sessionCalls));
+
+	const settled = sessionCalls.length;
+	check("a session that has no cwd adds no poll",
+		(await drive({ useSessions: over(SESSIONS), sessionId: "s2" })) !== null && sessionCalls.length === settled,
+		JSON.stringify(sessionCalls.slice(settled)));
+	check("without a session id there is no bridge to call a hook", (await drive({ useSessions: over(SESSIONS) })) === null);
+	check("without the selector hook there is no bridge either", (await drive({ sessionId: "s1" })) === null);
 }
 
 // ── Summary ────────────────────────────────────────────────────────────────

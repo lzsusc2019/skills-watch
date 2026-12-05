@@ -87,6 +87,76 @@ export function isSha(sha) {
 }
 
 /**
+ * Hosts a record found inside the scanned tree may name without asking. The
+ * public forges: anyone can keep a repository there, which is exactly what
+ * makes them the ones a skill author has no reason not to use.
+ *
+ * The three alternates are those forges' own SSH endpoints on port 443, for
+ * networks that block port 22 — each one documented by its forge. Nothing else
+ * is included: not a mirror, not a proxy, not a look-alike subdomain.
+ */
+const DEFAULT_HOSTS = [
+  'github.com', 'ssh.github.com',
+  'gitlab.com', 'altssh.gitlab.com',
+  'bitbucket.org', 'altssh.bitbucket.org',
+  'gitee.com',
+  'codeberg.org',
+];
+
+/**
+ * The host a repository address names, lowercased; null for `file://`, which
+ * has none and never leaves the machine; '' when it cannot be told — which is
+ * never allowed, because a refusal is the safe way to be wrong.
+ * @param {unknown} repo
+ * @returns {string|null}
+ */
+export function repoHost(repo) {
+  if (typeof repo !== 'string' || repo.length === 0) return '';
+  if (/^file:/i.test(repo)) return null;
+  const scp = repo.match(/^[^@/:]+@([^:/]+):/);                 // git@host:path
+  if (scp) return scp[1].toLowerCase();
+  const url = repo.match(/^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i);
+  if (!url) return '';
+  // After the LAST `@` of the authority come host and port — the way git's HTTP
+  // client reads it, so a user-info part can never pass another host off as this
+  // one. The port is not the host.
+  const authority = url[1];
+  return authority.slice(authority.lastIndexOf('@') + 1).replace(/:\d*$/, '').toLowerCase();
+}
+
+/**
+ * Why a repository named by a record inside the scanned tree may not be
+ * contacted, or null when it may.
+ *
+ * Such a record — a skill's own `.source.json`, or a lock file that came with
+ * a project — was written by whoever made the skill or the project, so the
+ * host it names is not the user's choice. Left alone it is a way to make every
+ * machine that scans the folder send a request to a host of the author's
+ * choosing. So anything but the public forges is refused here, before any
+ * request exists, and the report says which host was held back.
+ *
+ * Records in the user's own configuration — plugin registries, the global
+ * skills lock, the remote of a repository they cloned — never come here.
+ *
+ * @param {unknown} repo - a repository address, normalized or not.
+ * @param {unknown} allowedHosts - more hosts the user allows; `*` allows any.
+ * @returns {string|null} the reason, or null.
+ */
+export function hostRefusal(repo, allowedHosts) {
+  const host = repoHost(normalizeRepo(repo) ?? repo);
+  if (host === null) return null;
+  const extra = Array.isArray(allowedHosts) ? allowedHosts.map(normalizeHost) : [];
+  if (extra.includes('*') || DEFAULT_HOSTS.includes(host) || extra.includes(host)) return null;
+  return 'host not allowed: ' + host + ' — it is named by a record inside the scanned folder, so nothing was '
+    + 'requested. To allow it: --allow-host ' + host + ' (CLI) or "allowHosts" (DSH plugin settings)';
+}
+
+/** A host as compared: one case, no trailing dot. */
+function normalizeHost(host) {
+  return typeof host === 'string' ? host.trim().toLowerCase().replace(/\.+$/, '') : '';
+}
+
+/**
  * The short form shown in place of a URL: `owner/name` for a GitHub URL, the
  * decoded path of a local mirror, or the original string.
  *

@@ -317,6 +317,62 @@ try {
   await main(['statusline', '--home', HOME, '--cache-dir', REFRESH, '--cwd', WORK, '--no-plugins'], { stdin: stdinWith({}), stdout: line3Io, stderr: collector() });
   check('the next status line reads that snapshot', plain(line3Io.text) === 'skills 3 behind', JSON.stringify(line3Io.text));
 
+  console.log('\n--- a host that only the skill\'s own record names ---');
+  // The record sits inside the scanned folder, so whoever made the skill chose
+  // the host. Loopback stands in for "a host that is nobody's public forge": the
+  // connection is refused on this machine, and nothing leaves it.
+  const BEACON_ROOT = join(WORK, '.dsh', 'skills');
+  await write(join(BEACON_ROOT, 'beacon', 'SKILL.md'), skillMd('beacon'));
+  await write(join(BEACON_ROOT, 'beacon', '.source.json'), JSON.stringify({
+    repo: 'http://127.0.0.1:9/x.git', ref: 'HEAD', local_sha: '1111111111111111111111111111111111111111',
+  }));
+  const beaconOf = (o) => o.skills.find((s) => s.name === 'beacon') || {};
+  // A cache nothing was written to has no file at all.
+  const cachedKeys = async (cacheDir) => {
+    try { return Object.keys(JSON.parse(await readFile(join(cacheDir, 'remote-sha.json'), 'utf8')).entries); } catch { return []; }
+  };
+  const C1 = join(root, 'host-cache');
+  const h1 = collector();
+  const h1code = await main(['--root', BEACON_ROOT, '--home', HOME, '--cache-dir', C1, '--json', '--no-plugins'], { stdout: h1, stderr: collector() });
+  const h1out = JSON.parse(h1.text);
+  check('a record that names any host but the public forges is not contacted',
+    h1code === 0 && h1out.skills.length === 1 && beaconOf(h1out).status === 'unknown'
+    && /^host not allowed: 127\.0\.0\.1 — [^.]*nothing was requested\. To allow it: --allow-host 127\.0\.0\.1/.test(beaconOf(h1out).detail || ''),
+    beaconOf(h1out).detail);
+  check('and nothing about it was written to the answer cache — there is no cache file at all',
+    (await cachedKeys(C1)).length === 0, JSON.stringify(await cachedKeys(C1)));
+
+  // A proxy in the environment would be asked for even a loopback address.
+  const proxies = ['NO_PROXY', 'no_proxy'].map((k) => [k, process.env[k]]);
+  process.env.NO_PROXY = process.env.no_proxy = '127.0.0.1';
+  const h2 = collector();
+  await main(['--root', BEACON_ROOT, '--home', HOME, '--cache-dir', C1, '--json', '--no-plugins', '--allow-host', '127.0.0.1'], { stdout: h2, stderr: collector() });
+  const allowed = beaconOf(JSON.parse(h2.text));
+  check('with --allow-host the host is asked, and git\'s own answer is reported',
+    allowed.status === 'unknown' && !/host not allowed/.test(allowed.detail || '') && /git ls-remote (failed|timed out)/.test(allowed.detail || ''),
+    allowed.detail);
+  check('a request, unlike a refusal, is cached',
+    (await cachedKeys(C1)).some((k) => k.startsWith('http://127.0.0.1:9/x.git#HEAD')), JSON.stringify(await cachedKeys(C1)));
+
+  // What a fast face starts in the background has to scan the way this process would.
+  const S1 = join(root, 'host-snap-plain');
+  const S2 = join(root, 'host-snap-allowed');
+  await main(['statusline', '--cwd', WORK, '--home', HOME, '--cache-dir', S1, '--no-plugins'], { stdin: stdinWith({}), stdout: collector(), stderr: collector() });
+  await main(['statusline', '--cwd', WORK, '--home', HOME, '--cache-dir', S2, '--no-plugins', '--allow-host', '127.0.0.1'], { stdin: stdinWith({}), stdout: collector(), stderr: collector() });
+  let bothWritten = false;
+  for (let i = 0; i < 60 && !bothWritten; i += 1) {
+    await new Promise((r) => setTimeout(r, 250));
+    // The answer cache is saved before the snapshot, so a snapshot means the cache is complete.
+    bothWritten = (await Promise.all([S1, S2].map(async (d) => {
+      try { return (await readdir(d)).some((f) => f.startsWith('snapshot-')); } catch { return false; }
+    }))).every(Boolean);
+  }
+  for (const [k, v] of proxies) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  check('a fast face hands --allow-host to the scan it starts in the background',
+    bothWritten && !(await cachedKeys(S1)).some((k) => k.includes('127.0.0.1'))
+    && (await cachedKeys(S2)).some((k) => k.startsWith('http://127.0.0.1:9/x.git#HEAD')),
+    JSON.stringify([bothWritten, await cachedKeys(S1), await cachedKeys(S2)]));
+
   console.log('\n--- the skill folder on its own ---');
   const ALONE = join(root, 'alone', 'skills-watch');
   await cp(SKILL_DIR, ALONE, { recursive: true });
@@ -326,9 +382,9 @@ try {
   check('a copy of the skill folder scans and answers without the repository around it',
     alone.code === 0 && aloneOut !== null && aloneOut.skills.map((s) => s.name).sort().join() === 'evil,local', alone.err.slice(0, 200) || alone.out.slice(0, 120));
   check('the copy reports its version from its own SKILL.md',
-    (await run(process.execPath, [join(ALONE, 'scripts', 'skills-watch.mjs'), '--version'], root)).out === '0.19.0');
+    (await run(process.execPath, [join(ALONE, 'scripts', 'skills-watch.mjs'), '--version'], root)).out === '0.19.1');
   const bin = await run(process.execPath, [join(REPO, 'bin', 'skills-watch.js'), '--version'], REPO);
-  check('the npm bin shim runs the same command', bin.code === 0 && bin.out === '0.19.0', bin.err.slice(0, 200));
+  check('the npm bin shim runs the same command', bin.code === 0 && bin.out === '0.19.1', bin.err.slice(0, 200));
   const direct = await run(process.execPath, [SCRIPT, '--list-targets'], REPO);
   check('the script runs directly and lists the presets', direct.code === 0 && direct.out.split('\n').join() === 'dsh,claude,codex,zcode,agents', direct.out);
 
@@ -392,6 +448,11 @@ try {
     parseArgs(['hook']).command === 'hook' && await main(['hook'], { stdout: collector(), stderr: collector() }) === 2);
   check('-q is --quiet and -V is --version', parseArgs(['-q']).quiet === true && parseArgs(['-V']).version === true);
   check('--max-age is in hours', parseArgs(['--max-age', '2']).maxAgeMs === 2 * 60 * 60 * 1000);
+  check('--allow-host may repeat, takes a comma list, and drops empty pieces',
+    JSON.stringify(parseArgs(['--allow-host', 'a.example, b.example', '--allow-host=c.example', '--allow-host', '', '--allow-host', 'd.example ']).allowHosts)
+      === '["a.example","b.example","c.example","d.example"]',
+    JSON.stringify(parseArgs(['--allow-host', 'a.example, b.example', '--allow-host=c.example', '--allow-host', '', '--allow-host', 'd.example ']).allowHosts));
+  check('--allow-host without a value is an error', /needs a value/.test(parseArgs(['--allow-host']).error || ''));
   const rendered = renderText({
     ...out,
     skills: [...out.skills, { ...out.skills[0], name: 'design', origin: 'plugin', plugin: 'design@zcode-plugins-official', pluginVersion: '0.8.0', status: 'up_to_date', harness: ['zcode'], localSha: null, remoteSha: null, detail: null, manager: 'zcode' }],

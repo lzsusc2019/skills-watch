@@ -5,12 +5,12 @@ license: MIT
 compatibility: Requires Node.js 18+ and git. Upstream checks need network access; --offline works without it.
 slug: skills-watch
 displayName: Skills Watch（技能更新巡检）
-version: "0.19.0"
+version: "0.19.1"
 summary: 只读巡检本机已安装的 Agent 技能与插件，指出哪些落后于上游、各自该怎么更新；不会自动安装、更新或删除任何东西。
 homepage: https://github.com/lzsusc2019/skills-watch
 metadata:
   author: lzsusc2019
-  version: "0.19.0"
+  version: "0.19.1"
 ---
 
 # skills-watch
@@ -32,7 +32,8 @@ node scripts/skills-watch.mjs --markdown      # a table to paste into the answer
 It runs from any directory; `--cwd <dir>` reports on another project. Other
 flags: `--targets claude,codex` (only these harnesses; default `all`),
 `--root <dir>` (only this folder), `--offline` (no network), `--no-plugins`,
-`--no-git`, `--help`.
+`--no-git`, `--allow-host <host>` (one more host a skill's own record may
+name — see "Read the result"), `--help`.
 
 Exit code 0 means the scan ran — it is 0 even when skills are behind. 2 means
 the scan itself failed; the reason is on stderr.
@@ -45,7 +46,7 @@ Every row is in one of four states:
 |---|---|
 | `behind` | The upstream moved on since the skill was installed. |
 | `up_to_date` | Installed from the current upstream commit or version. |
-| `unknown` | Managed, but the check could not be made — offline, a private repository, a record with no commit. `detail` says which. |
+| `unknown` | Managed, but the check could not be made — offline, a private repository, a record with no commit, or a host the skill's own record names that is not allowed. `detail` says which. |
 | `unmanaged` | Nothing on disk says where this skill came from, so there is nothing to compare. |
 
 `manager` names what installed the skill and therefore what updates it:
@@ -60,6 +61,11 @@ see the skill. `dirty: true` means its folder has local modifications.
    that updates it, taken from `manager`.
 2. Then `unknown`, each with its reason. A private repository or a missing
    commit is for the user to fix — say that; do not call the skill outdated.
+   A `detail` of `host not allowed: …` means the skill's own record points at
+   a host other than the public forges (GitHub, GitLab, Bitbucket, Gitee,
+   Codeberg), so nothing was requested. Report the host and leave the choice
+   to the user: run again with `--allow-host <host>` only when they say to —
+   the record comes from the folder being inspected, not from them.
 3. Summarise `unmanaged` as a count unless the user asks for the list. If
    nothing is managed at all, say how a skill becomes trackable (below).
 4. Never update, reinstall or delete anything on your own. Give the commands;
@@ -77,6 +83,8 @@ enough — say "its repository moved", not "this skill changed".
 - Keep skills in a git repository that has a URL remote.
 - Write `.source.json` beside `SKILL.md`:
   `{"repo": "owner/repo", "ref": "HEAD", "local_sha": "<full commit id>", "synced_at": "<ISO date>"}`.
+  A host other than the public forges is contacted only after the user allows
+  it (`--allow-host`).
 
 ## If it does not run
 

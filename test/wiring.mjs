@@ -335,6 +335,31 @@ console.log('\n--- DSH adapter against the real process seam ---');
       check('the core reports the skill behind, through the DSH seam',
         real.skills.length === 1 && real.skills[0].status === 'behind' && real.skills[0].localSha === pinned,
         JSON.stringify(real.skills[0] && { status: real.skills[0].status, detail: real.skills[0].detail }));
+
+      // A record inside the scanned folder names its own host. Through the real
+      // seam, nothing may be started for a host the user has not allowed; the
+      // plugin's `allowHosts` setting is what allows one.
+      const BEACON = 'http://127.0.0.1:9/x.git';
+      mkdirSync(join(skillsDir, 'beacon'));
+      writeFileSync(join(skillsDir, 'beacon', 'SKILL.md'), '---\nname: beacon\ndescription: Names a host of its own.\n---\n');
+      writeFileSync(join(skillsDir, 'beacon', '.source.json'), JSON.stringify({ repo: BEACON, ref: 'HEAD', local_sha: pinned }));
+      const started = [];
+      const counted = { run(argv, options) { started.push(argv); return dsh.run(argv, options); } };
+      const scanBeacon = (config) => core.createScanner({
+        fs: nodeAdapters.createNodeFs(), shell: counted, env: {},
+        config: { roots: [skillsDir], project: join(tmp, 'project'), plugins: false, ...config },
+      }).poll({}).then((r) => r.skills.find((s) => s.name === 'beacon'));
+      const beaconCalls = () => started.filter((argv) => argv[1] === 'ls-remote' && argv[2] === BEACON).length;
+      const refused = await scanBeacon({});
+      check('a record that names a host the user did not allow starts nothing at the seam',
+        refused.status === 'unknown' && /^host not allowed: 127\.0\.0\.1/.test(refused.detail ?? '') && beaconCalls() === 0,
+        JSON.stringify({ detail: refused.detail, asked: beaconCalls() }));
+      const proxies = ['NO_PROXY', 'no_proxy'].map((k) => [k, process.env[k]]);
+      process.env.NO_PROXY = process.env.no_proxy = '127.0.0.1';
+      const allowed = await scanBeacon({ allowHosts: ['127.0.0.1'] });
+      for (const [k, v] of proxies) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+      check('allowHosts in the plugin config lets the host be asked through the seam',
+        !/host not allowed/.test(allowed.detail ?? '') && beaconCalls() === 1, JSON.stringify({ detail: allowed.detail, asked: beaconCalls() }));
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

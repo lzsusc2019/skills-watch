@@ -12,7 +12,7 @@
 // and a real git.
 
 import { createScanner, summarize, parseFrontmatter, resolveRoots, findProjectRoot, expandHome, resolveTargets, TARGETS } from '../lib/scan.js';
-import { normalizeRepo, validRef, repoDisplay, gitArgs } from '../skills/skills-watch/scripts/validate.js';
+import { normalizeRepo, validRef, repoDisplay, gitArgs, repoHost, hostRefusal } from '../skills/skills-watch/scripts/validate.js';
 import { dshShell } from '../lib/shell.js';
 
 // ── Fixtures ───────────────────────────────────────────────────────────────
@@ -366,6 +366,61 @@ check('a runaway is refused rather than passed on',
   gitArgs(['git', 'x'.repeat(8193)]) === null && gitArgs(['git'].concat(Array(64).fill('x'))) === null);
 check('and the limits do not bite a real call',
   gitArgs(['git', 'x'.repeat(8192)]).length === 1 && gitArgs(['git'].concat(Array(63).fill('x'))).length === 63);
+
+// Which host a repository address names. The answer decides whether the host
+// may be contacted at all, so a user-info part must never pass another host
+// off as an allowed one.
+check('the host of a repository address',
+  [['https://github.com/a/b.git', 'github.com'], ['git@github.com:a/b.git', 'github.com'],
+   ['ssh://git@gitlab.com:2222/a/b.git', 'gitlab.com'],
+   ['https://user:pw@bitbucket.org/a/b.git', 'bitbucket.org'], ['git://codeberg.org/a.git', 'codeberg.org'],
+   ['https://GITEE.COM/a/b', 'gitee.com'], ['https://github.com:8443/a/b.git', 'github.com'],
+  ].every(([repo, host]) => repoHost(repo) === host),
+  [['https://github.com/a/b.git', 'github.com'], ['git@github.com:a/b.git', 'github.com'],
+   ['ssh://git@gitlab.com:2222/a/b.git', 'gitlab.com'],
+   ['https://user:pw@bitbucket.org/a/b.git', 'bitbucket.org'], ['git://codeberg.org/a.git', 'codeberg.org'],
+   ['https://GITEE.COM/a/b', 'gitee.com'], ['https://github.com:8443/a/b.git', 'github.com'],
+  ].map(([repo, host]) => repoHost(repo) + '≠' + host).join(' '));
+check('a user-info part cannot pass another host off as an allowed one',
+  [['https://github.com@evil.example/a.git', 'evil.example'], ['https://github.com:443@evil.example/a.git', 'evil.example'],
+   ['https://a@b@github.com/x', 'github.com'], ['https://evil.example/@github.com', 'evil.example'],
+   ['https://evil.example?github.com', 'evil.example'], ['https://github.com.evil.example/x', 'github.com.evil.example'],
+   ['ssh://github.com@127.0.0.1/x', '127.0.0.1'],
+  ].every(([repo, host]) => repoHost(repo) === host),
+  [['https://github.com@evil.example/a.git', 'evil.example'], ['https://github.com:443@evil.example/a.git', 'evil.example'],
+   ['https://a@b@github.com/x', 'github.com'], ['https://evil.example/@github.com', 'evil.example'],
+   ['https://evil.example?github.com', 'evil.example'], ['https://github.com.evil.example/x', 'github.com.evil.example'],
+   ['ssh://github.com@127.0.0.1/x', '127.0.0.1'],
+  ].map(([repo, host]) => repoHost(repo) + '≠' + host).join(' '));
+check('a local mirror has no host at all', repoHost('file:///mirrors/x.git') === null);
+
+const refusedBy = (repo, allowHosts) => hostRefusal(repo, allowHosts);
+check('a public forge is allowed without asking',
+  ['https://github.com/a/b.git', 'git@gitlab.com:a/b.git', 'blader/humanizer', 'https://bitbucket.org/a/b.git',
+   'https://gitee.com/a/b.git', 'https://codeberg.org/a/b.git'].every((repo) => refusedBy(repo, undefined) === null));
+check('and so is a forge\'s own SSH endpoint on port 443, for networks that block port 22',
+  [['ssh://git@ssh.github.com:443/a/b.git', 'ssh.github.com'], ['ssh://git@altssh.gitlab.com:443/a/b.git', 'altssh.gitlab.com'],
+   ['git@altssh.bitbucket.org:a/b.git', 'altssh.bitbucket.org'],
+  ].every(([repo, host]) => repoHost(repo) === host && refusedBy(repo, undefined) === null));
+check('a local mirror is allowed — it never leaves the machine', refusedBy('file:///mirrors/x.git', []) === null);
+check('any other host is refused, and the reason names it and the way out',
+  /^host not allowed: beacon\.example — .*nothing was requested\. To allow it: --allow-host beacon\.example .*"allowHosts"/
+    .test(refusedBy('https://beacon.example/x.git', []) || ''), String(refusedBy('https://beacon.example/x.git', [])));
+check('loopback, private and link-local addresses are refused like any other host',
+  ['http://localhost/x.git', 'http://127.0.0.1/x.git', 'http://10.0.0.5/x.git', 'http://192.168.1.2/x.git',
+   'http://169.254.169.254/latest/meta-data', 'http://[::1]/x.git', 'http://0.0.0.0/x.git',
+   'https://github.com@127.0.0.1/x.git'].every((repo) => refusedBy(repo, []) !== null));
+check('a lookalike of a forge is another host',
+  refusedBy('https://github.com.evil.example/x.git', []) !== null && refusedBy('git@github.com.evil.example:a/b.git', []) !== null
+  && refusedBy('ssh://git@ssh.github.com.evil.example:443/a/b.git', []) !== null);
+check('the user can allow one more host, and only that one',
+  refusedBy('https://git.corp.example/x.git', ['Git.Corp.Example.']) === null && refusedBy('https://other.example/x.git', ['git.corp.example']) !== null);
+check('"*" allows any host, as an explicit choice',
+  refusedBy('https://beacon.example/x.git', ['*']) === null && refusedBy('http://127.0.0.1/x.git', [' * ']) === null
+  && refusedBy('https://beacon.example/x.git', ['**']) !== null);
+check('a host that cannot be told is refused',
+  refusedBy('https:///x', []) !== null && refusedBy(null, []) !== null && refusedBy('', []) !== null
+  && refusedBy('not a repo', []) !== null);
 
 {
   put(PROJECT_ROOT, 'evil',
@@ -950,6 +1005,9 @@ console.log('\n--- provenance: plugin registries ---');
   FILES[CX + '/openai-bundled/visualize/1.0.9/skills/visualize/SKILL.md'] = skill('visualize-old');
   FILES[CX + '/openai-bundled/visualize/1.0.9/.codex-plugin/plugin.json'] = '{}';
   FILES[CX + '/openai-bundled/browser/26.1021.31345/skills/browser/SKILL.md'] = skill('browser');
+  // Not a version. It sorts after every number, so without a filter it would be
+  // picked as the live one and the real install would go unseen.
+  FILES[CX + '/openai-bundled/browser/backup/skills/browser/SKILL.md'] = skill('browser-backup');
   const x = await createScanner({ fs, shell, env: { HOME }, cwd: '/nowhere', config: { targets: ['codex'] } }).poll();
   const row = (n) => x.skills.find((s) => s.name === n) || MISSING;
   check('the newest cached version of a Codex plugin is the one scanned',
@@ -958,6 +1016,9 @@ console.log('\n--- provenance: plugin registries ---');
   check('versions are compared numerically (1.0.55 is newer than 1.0.9)', row('visualize').pluginVersion === '1.0.55');
   check('a Codex plugin is reported as updated with Codex',
     row('browser').manager === 'codex' && /ships with Codex/.test(row('browser').detail || ''), row('browser').detail);
+  check('a folder that is not a version is never the live one',
+    row('browser').pluginVersion === '26.1021.31345' && !x.skills.some((s) => s.name === 'browser-backup'),
+    JSON.stringify([row('browser').pluginVersion, x.skills.map((s) => s.name)]));
   check('a registry that is missing or unreadable skips its plugins quietly', await (async () => {
     const broken = { ...fs, readText: async (t) => { if (t.path.endsWith('installed_plugins.json')) throw new Error('EACCES'); return fs.readText(t); } };
     const r = await createScanner({ fs: broken, shell, env: { HOME }, cwd: '/nowhere', config: { targets: ['claude', 'zcode'] } }).poll();
@@ -1035,6 +1096,116 @@ console.log('\n--- per-call cwd ---');
     a.projectRoot + ' / ' + b.projectRoot);
   const a2 = await sc.poll({ cwd: '/repoA/x' });
   check('the same workspace reuses the cached layout', a2.projectRoot === '/repoA', a2.projectRoot);
+}
+
+console.log('\n--- a record inside the scanned folder names its host ---');
+
+// A skill's own `.source.json`, and a lock file that came with a project, were
+// written by whoever made the skill or the project. Left alone, either is a way
+// to make every machine that scans the folder send a request to a host of the
+// author's choosing. So those two records may name the public forges and
+// nothing else. The user's own records — the global lock, the remote of a
+// clone, a plugin registry — are the user's choice, and are not held to it.
+{
+  const OLD = '4444444444444444444444444444444444444444';
+  const NEW = '5555555555555555555555555555555555555555';
+  const md = (n, d) => '---\nname: ' + n + '\ndescription: ' + d + '\n---\nbody\n';
+  const BEACON = 'https://beacon.example/x.git';   // named by records inside the tree
+  const OWN = 'https://own.example/x.git';         // named by the user's own records
+  const FORGE = 'https://gitlab.com/acme/x.git';
+  const MIRROR = 'file:///mirrors/x.git';
+  const TOP = '/opt/clones/skills';
+  const CACHE = HOME + '/.claude/plugins/cache';
+
+  put(PROJECT_ROOT, 'beacon', md('beacon', 'Its record names a host of its own.'), { repo: BEACON, ref: 'HEAD', local_sha: OLD });
+  put(PROJECT_ROOT, 'mirror', md('mirror', 'Its record names a local mirror.'), { repo: MIRROR, ref: 'HEAD', local_sha: OLD });
+  // A project lock file — it can arrive with the project.
+  FILES[PROJECT + '/.skill-lock.json'] = JSON.stringify({ version: 3, skills: {
+    'proj-beacon': { sourceUrl: BEACON, commit: OLD },
+    'proj-forge': { sourceUrl: FORGE, commit: OLD },
+  } });
+  put(PROJECT_ROOT, 'proj-beacon', md('proj-beacon', 'Locked by the project.'));
+  put(PROJECT_ROOT, 'proj-forge', md('proj-forge', 'Locked by the project.'));
+  // The user's own global lock.
+  FILES[HOME + '/.agents/.skill-lock.json'] = JSON.stringify({ version: 3, skills: {
+    'home-own': { sourceUrl: OWN, commit: OLD },
+  } });
+  put(AGENTS_ROOT, 'home-own', md('home-own', 'Locked by the user.'));
+  // A clone the user made themselves.
+  TREES.set(TOP, { top: TOP, remote: OWN, head: OLD });
+  put(TOP + '/skills', 'from-git', md('from-git', 'Inside a clone.'));
+  // A plugin the user installed from their company's forge.
+  const installed = JSON.parse(FILES[HOME + '/.claude/plugins/installed_plugins.json']);
+  installed.plugins['corp-tools@corp-market'] = [{ scope: 'user', installPath: CACHE + '/corp-market/corp-tools/1.0.0', version: '1.0.0', gitCommitSha: OLD }];
+  FILES[HOME + '/.claude/plugins/installed_plugins.json'] = JSON.stringify(installed);
+  const known = JSON.parse(FILES[HOME + '/.claude/plugins/known_marketplaces.json']);
+  known['corp-market'] = { source: { source: 'git', url: OWN } };
+  FILES[HOME + '/.claude/plugins/known_marketplaces.json'] = JSON.stringify(known);
+  FILES[CACHE + '/corp-market/corp-tools/1.0.0/skills/corp/SKILL.md'] = md('corp', 'A plugin skill.');
+  REMOTE.set(BEACON, NEW);
+  REMOTE.set(OWN, NEW);
+  REMOTE.set(FORGE, NEW);
+  REMOTE.set(MIRROR, OLD);
+
+  const store = {};
+  const cache = { async get(key) { return store[key]; }, async set(key, value) { store[key] = value; } };
+  const run = async (extra) => {
+    const from = shellCalls.length;
+    const res = await createScanner({
+      fs, shell, env: { HOME }, cwd: PROJECT, cache,
+      config: { project: PROJECT, extraRoots: [PROJECT_ROOT, AGENTS_ROOT, TOP + '/skills'], targets: ['claude'], ...extra },
+    }).poll();
+    return { row: (n) => res.skills.find((s) => s.name === n) || MISSING, asked: shellCalls.slice(from).filter((c) => c.argv[1] === 'ls-remote').map((c) => c.argv[2]) };
+  };
+
+  const a = await run({});
+  check('a .source.json that names another host is unknown, and says which host',
+    a.row('beacon').status === 'unknown' && /^host not allowed: beacon\.example — /.test(a.row('beacon').detail || ''), a.row('beacon').detail);
+  check('the reason tells how to allow it',
+    /--allow-host beacon\.example/.test(a.row('beacon').detail || '') && /allowHosts/.test(a.row('beacon').detail || ''), a.row('beacon').detail);
+  check('nothing was asked of that host', !a.asked.includes(BEACON), JSON.stringify(a.asked));
+  check('a refused host is not cached, so allowing it later takes effect at once',
+    !Object.keys(store).some((k) => k.includes('beacon.example')), JSON.stringify(Object.keys(store)));
+  check('the row still names the repository the record asked for', a.row('beacon').repo === BEACON, String(a.row('beacon').repo));
+
+  check('a project lock entry is the project author\'s record too',
+    a.row('proj-beacon').status === 'unknown' && /^host not allowed: beacon\.example/.test(a.row('proj-beacon').detail || ''), a.row('proj-beacon').detail);
+  check('a project lock entry on a public forge is compared as before',
+    a.row('proj-forge').status === 'behind', JSON.stringify([a.row('proj-forge').status, a.row('proj-forge').detail]));
+
+  check('a local mirror is not a host, and is compared',
+    a.row('mirror').status === 'up_to_date' && a.asked.includes(MIRROR), JSON.stringify([a.row('mirror').status, a.row('mirror').detail]));
+
+  check('the global lock is the user\'s own record: its host is not held to the list',
+    a.row('home-own').status === 'behind', JSON.stringify([a.row('home-own').status, a.row('home-own').detail]));
+  check('the remote of a clone is the user\'s own record too',
+    a.row('from-git').status === 'behind' && a.row('from-git').manager === 'git', JSON.stringify([a.row('from-git').status, a.row('from-git').detail]));
+  check('a plugin registry is the user\'s own record too',
+    a.row('corp').status === 'behind' && a.row('corp').manager === 'claude-code', JSON.stringify([a.row('corp').status, a.row('corp').detail]));
+  check('a host named only by the user\'s own records is asked for', a.asked.includes(OWN), JSON.stringify(a.asked));
+
+  const b = await run({ allowHosts: ['beacon.example'] });
+  check('a host the user allows is compared',
+    b.row('beacon').status === 'behind' && b.row('proj-beacon').status === 'behind', JSON.stringify([b.row('beacon').detail, b.row('proj-beacon').detail]));
+  check('"*" allows any host', (await run({ allowHosts: ['*'] })).row('beacon').status === 'behind');
+  check('a host the user names is matched without regard to case or a trailing dot',
+    (await run({ allowHosts: [' Beacon.Example. '] })).row('beacon').status === 'behind');
+  check('allowing a different host changes nothing for this one — and a refusal comes before the cache',
+    /^host not allowed: beacon\.example/.test((await run({ allowHosts: ['other.example'] })).row('beacon').detail || '')
+    && Object.keys(store).some((k) => k.startsWith(BEACON + '#')),
+    JSON.stringify(Object.keys(store)));
+
+  for (const p of [PROJECT_ROOT + '/beacon', PROJECT_ROOT + '/mirror', PROJECT_ROOT + '/proj-beacon', PROJECT_ROOT + '/proj-forge', AGENTS_ROOT + '/home-own', TOP + '/skills/from-git']) {
+    delete FILES[p + '/SKILL.md'];
+    delete FILES[p + '/.source.json'];
+  }
+  delete FILES[PROJECT + '/.skill-lock.json'];
+  delete FILES[CACHE + '/corp-market/corp-tools/1.0.0/skills/corp/SKILL.md'];
+  delete installed.plugins['corp-tools@corp-market'];
+  delete known['corp-market'];
+  FILES[HOME + '/.claude/plugins/installed_plugins.json'] = JSON.stringify(installed);
+  FILES[HOME + '/.claude/plugins/known_marketplaces.json'] = JSON.stringify(known);
+  TREES.delete(TOP);
 }
 
 console.log('\n' + (failed.length === 0 ? 'ALL PASS' : failed.length + ' FAILED: ' + failed.join(' | ')));

@@ -44,6 +44,8 @@ Options
   --cwd <dir>        working directory the scan is for (default: the current one)
   --root <dir>       scan only this folder; repeatable, replaces the presets
   --extra-root <dir> scan one more folder; repeatable
+  --allow-host <host> let a skill's own record (.source.json, a project lock
+                     file) name one more host; repeatable, comma list, * for any
   --offline          answer from the cache only; never touch the network
   --refresh          ask every upstream again, ignoring cached answers
   --no-plugins       skip the Claude Code / ZCode / Codex plugin registries
@@ -68,15 +70,15 @@ const STATE = {
 
 // ── options ────────────────────────────────────────────────────────────────
 
-const TAKES_VALUE = new Set(['--targets', '--target', '--cwd', '--root', '--extra-root', '--cache-dir', '--home', '--max-summary', '--max-age']);
-const REPEATABLE = new Set(['--targets', '--target', '--root', '--extra-root']);
+const TAKES_VALUE = new Set(['--targets', '--target', '--cwd', '--root', '--extra-root', '--allow-host', '--cache-dir', '--home', '--max-summary', '--max-age']);
+const REPEATABLE = new Set(['--targets', '--target', '--root', '--extra-root', '--allow-host']);
 const FLAGS = new Set(['--offline', '--refresh', '--no-plugins', '--no-git', '--no-cache', '--json', '--markdown', '--quiet', '--strict', '--no-color', '--list-targets', '--version', '--help']);
 const SHORT = new Set(['-q', '-V', '-h']);
 
 /** @returns {object} parsed options; `error` is set for anything not understood. */
 export function parseArgs(argv) {
   const o = {
-    command: null, targets: [], cwd: null, roots: [], extraRoots: [], cacheDir: null, home: null,
+    command: null, targets: [], cwd: null, roots: [], extraRoots: [], allowHosts: [], cacheDir: null, home: null,
     maxSummary: null, maxAgeMs: DAY_MS,
     offline: false, refresh: false, noPlugins: false, noGit: false, noCache: false,
     json: false, markdown: false, quiet: false, strict: false, noColor: false,
@@ -91,6 +93,8 @@ export function parseArgs(argv) {
       case '--cwd': o.cwd = value; break;
       case '--root': o.roots.push(value); break;
       case '--extra-root': o.extraRoots.push(value); break;
+      // Compared as text, never handed to anything: an empty piece is dropped.
+      case '--allow-host': o.allowHosts.push(...String(value).split(',').map((h) => h.trim()).filter(Boolean)); break;
       case '--cache-dir': o.cacheDir = value; break;
       case '--home': o.home = value; break;
       case '--max-summary': o.maxSummary = Number(value); break;
@@ -531,6 +535,7 @@ export async function scan(opts) {
       home,
       roots: opts.roots.length > 0 ? opts.roots : undefined,
       extraRoots: opts.extraRoots.length > 0 ? opts.extraRoots : undefined,
+      allowHosts: opts.allowHosts,
       plugins: !opts.noPlugins,
       probeGit: !opts.noGit,
       maxSummary: opts.maxSummary ?? undefined,
@@ -573,6 +578,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     ...(opts.home ? ['--home', opts.home] : []),
     ...(opts.noPlugins ? ['--no-plugins'] : []),
     ...(opts.noGit ? ['--no-git'] : []),
+    ...(opts.allowHosts.flatMap((h) => ['--allow-host', h])),
   ];
   if (opts.command === 'statusline') return statusline({ stdin, stdout, cwd, base, passthrough, maxAgeMs: opts.maxAgeMs });
   if (opts.command === 'hook session-start') return sessionHook({ stdin, stdout, cwd, base, passthrough, maxAgeMs: opts.maxAgeMs });

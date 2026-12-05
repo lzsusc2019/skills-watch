@@ -2,6 +2,44 @@
 
 从 0.19.0 起版本号对应 npm 包的发布。此前的版本号对应动态 Cordis Package 的迭代，每个 Package ID（`pkg-N`）是一个不可变版本。
 
+## [0.19.1] — 2026-12-05
+
+补丁版本，只做一件事：**skill 自己带来的记录，不能再让工具向任意主机发请求**。这是 0.19.0 发布前的安全扫描指出的残留风险 —— 命令注入修掉之后，一个 `.source.json` 仍然能决定「工具去连哪台机器」。
+
+这是一次**默认行为的收紧**：这种记录点名非公共托管站的地址时，以前会被联系，现在要先放行。
+
+### Security
+
+- **被扫描文件夹里的记录，只认公共代码托管站。** `.source.json` 和**项目级**的 `.skill-lock.json` 写在被扫描的文件夹里，主机是 skill 作者或项目作者选的，不是你选的。此前这种记录写什么地址，工具就 `git ls-remote` 什么地址 —— 回环、内网、云元数据地址都行。现在：
+  - 默认放行 `github.com`、`gitlab.com`、`bitbucket.org`、`gitee.com`、`codeberg.org`，以及前三个站官方的 443 端口 SSH 入口（`ssh.github.com`、`altssh.gitlab.com`、`altssh.bitbucket.org`，给封 22 端口的网络用 —— 三个都对照各自的官方文档核实过）；镜像站、代理站、长得像的子域名不在名单里。`file://` 本地镜像没有主机，照常比较；
+  - 其它主机**一次请求都不发，也不写缓存**：报告为 `unknown`，`detail` 写明是哪个主机、怎么放行。检查放在 `remoteSha()` 里 —— 工具唯一一处对外发请求的地方，而不是某个调用处；参数默认是「不受信任」，调用方必须明确说这条记录是用户自己的才能绕过；
+  - 主机取自 URL 里最后一个 `@` 之后的部分，和 git 的 HTTP 客户端读法一致 —— `https://github.com@evil.example/…`、`https://github.com:443@evil.example/…` 冒充不了；端口不算主机；认不出主机的一律拒绝；
+  - **你自己机器上的记录不受此限**：全局锁文件 `~/.agents/.skill-lock.json`、你克隆的仓库的 remote、Claude Code / ZCode / Codex 的插件登记。
+- 放行只能由用户来给：CLI 的 `--allow-host <host>`（可重复、逗号分隔，`*` 为不限制），DSH 插件设置的 `allowHosts`。`statusline` 和 `hook session-start` 在后台起的扫描会带上同一个 `--allow-host`。
+- `SKILL.md` 里写明了：遇到 `host not allowed` 只报告，**用户说了**才加 `--allow-host` 重跑 —— 那条记录来自被检查的文件夹，不是来自用户。
+
+### Fixed
+
+- Codex 插件缓存里只有**长得像版本号**的目录才参与「取最新」。此前目录名按字典序比较，一个不叫版本号的文件夹（比如 `backup`）会排在所有数字后面，被当成现行版本，真正的安装反而看不到。
+
+### 没有改的
+
+- **ssh 没有加 `BatchMode` 之类的环境变量。** 扫描对 ssh 的担忧是「公钥被送到不该送的主机」；放行名单之后 ssh 只可能连到上面那几个托管站，或者你自己克隆 / 登记的仓库。强行设置 `GIT_SSH_COMMAND` 会覆盖用户自己的配置（指定的密钥、跳板机），得不偿失。没有终端时 ssh 遇到未知主机会直接失败，不会挂住。
+
+### Added — 测试
+
+- `test/smoke.js` 180 → 209 条：`repoHost()` / `hostRefusal()` 的纯函数用例（`github.com@evil.example`、带端口的 userinfo、回环 / 内网 / 链路本地地址、形似域名、各托管站 443 端口的 SSH 入口）；扫描器里四类记录各自的待遇；被拒绝的主机不产生 `ls-remote`、不写缓存，拒绝优先于缓存里已有的答案，放行后立即生效。
+- `test/cli.mjs` 78 → 85 条：真实 git 下，`.source.json` 指向 `127.0.0.1:9` 的 skill 被拒绝，连缓存文件都没有生成；`--allow-host` 之后请求确实发出、答案进了缓存；`--allow-host` 的解析；后台扫描带上了它。
+- `test/wiring.mjs` 92 → 94 条：在 DSH 真实的进程服务上，被拒绝的主机**一个进程都不启动**；`allowHosts` 放行后经 seam 发出请求。
+- `test/e2e-dsh.mjs` 16 → 17 项：真实 DSH Host 里，这种记录被拒绝并说明原因。
+
+### Verified
+
+- `npm test`：209 + 85 + 94 + 80 = **468 条断言**。
+- `npm run verify:dsh`：**17 项**。
+- 真机只读复查（`--no-cache`，不写任何东西）：65 个 skill、48 个受管理，**没有一行被拒绝**；唯一不走公共托管站的那个（`agent-autoloop`，`ghproxy.net`）来自用户自己克隆的仓库，行为不变。
+- `claude plugin validate .` 通过；`npm pack --dry-run` 是 0.19.1、21 个文件；`skillhub publish skills/skills-watch --dry-run` → `✓ Dry-run passed: skills-watch@0.19.1`。
+
 ## [0.19.0] — 2026-12-05
 
 三件事：**适配 DSH 0.2.x**（0.18.5 在 0.2 上根本加载不了）、**真正修掉命令注入**、**从 DSH 专用变成跨 harness** —— 同一个仓库现在是 DSH 插件、Claude Code 插件、Codex 插件、Agent Skill 和一个 CLI。

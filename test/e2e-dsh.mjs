@@ -124,6 +124,12 @@ try {
   writeFileSync(join(home, 'skills/e2e-demo/SKILL.md'), readFileSync(join(work, 'e2e-demo/SKILL.md')));
   writeFileSync(join(home, 'skills/e2e-demo/.source.json'), JSON.stringify({ repo: url, ref: 'HEAD', local_sha: pinned }));
   check('the skill is planted with a .source.json', JSON.parse(readFileSync(join(home, 'skills/e2e-demo/.source.json'), 'utf8')).local_sha === pinned);
+  // A second skill whose record names a host of its own. Loopback stands in for
+  // "a host that is nobody's public forge": the connection is refused on this
+  // machine, and nothing leaves it.
+  mkdirSync(join(home, 'skills/e2e-beacon'), { recursive: true });
+  writeFileSync(join(home, 'skills/e2e-beacon/SKILL.md'), '---\nname: e2e-beacon\ndescription: Its record names a loopback host.\n---\n');
+  writeFileSync(join(home, 'skills/e2e-beacon/.source.json'), JSON.stringify({ repo: 'http://127.0.0.1:9/x.git', ref: 'HEAD', local_sha: pinned }));
 
   // ── 4. Boot ───────────────────────────────────────────────────────────────
   console.log('\n--- boot ---');
@@ -186,6 +192,10 @@ try {
     JSON.stringify(demo && { status: demo.status, localSha: demo.localSha, remoteSha: demo.remoteSha, repoDisplay: demo.repoDisplay, detail: demo.detail }));
   const noArg = await list(undefined);
   check('a call that omits the request field is accepted', noArg.result?.ok === true, JSON.stringify(noArg.result?.error ?? null));
+  const beacon = value?.skills.find((s) => s.name === 'e2e-beacon');
+  check('a record that names a host the user did not allow is refused inside the real Host',
+    beacon?.status === 'unknown' && /^host not allowed: 127\.0\.0\.1 — .*nothing was requested/.test(beacon?.detail ?? ''),
+    JSON.stringify(beacon && { status: beacon.status, detail: beacon.detail }));
 
   // ── 6. The browser half, in headless Chrome ───────────────────────────────
   console.log('\n--- browser half ---');

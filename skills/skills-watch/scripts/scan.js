@@ -16,9 +16,9 @@
 // `.source.json` run `$(…)`; the core no longer knows what a command line is.
 
 import { join, dirname } from 'node:path';
-import { normalizeRepo, validRef, isSha, repoDisplay, str } from './validate.js';
+import { normalizeRepo, validRef, isSha, repoDisplay, str, hostRefusal } from './validate.js';
 import {
-  GIT_ENV, readText, realpathOf, readSourceJson, loadLocks, lockEntryFor, gitWorkTree,
+  GIT_ENV, readText, realpathOf, readSourceJson, loadLocks, lockEntryFor, lockFromProject, gitWorkTree,
   pluginRoots, pluginStaleness,
 } from './sources.js';
 
@@ -432,7 +432,8 @@ async function mapLimit(items, limit, fn) {
  * @param {object} deps
  * @param {{resolve: Function, listDir: Function, readText: Function, stat?: Function, realpath?: Function}} deps.fs
  * @param {{run: Function}} deps.shell - `run(argv, { workdir, timeoutMs, env })`; never a command string.
- * @param {object} [deps.config]
+ * @param {object} [deps.config] - among others `allowHosts`: hosts a record
+ *   inside the scanned tree may name beyond the public forges (`*` for any).
  * @param {{get: Function, set: Function}} [deps.cache] - persistent store for upstream SHAs.
  * @param {boolean} [deps.offline] - answer from the cache only; never touch the network.
  * @param {boolean} [deps.refresh] - ignore cached upstream SHAs that are still fresh.
@@ -453,6 +454,9 @@ export function createScanner(deps) {
 
   const cacheTtlMs = cfg.cacheTtlMs ?? CACHE_TTL_MS;
   const maxSummary = cfg.maxSummary ?? MAX_SUMMARY;
+  // Hosts beyond the public forges that a record inside the scanned tree may
+  // name; `*` allows any. The user's own records are never held to it.
+  const allowedHosts = cfg.allowHosts;
 
   // Root discovery is async (it probes upward for `.git` and reads the plugin
   // registries) and depends on the session's cwd, so results are cached per
@@ -516,17 +520,28 @@ export function createScanner(deps) {
   /**
    * Object SHA for a ref, via `git ls-remote` — the object SHA, never the ref
    * string, so a renamed branch or tag cannot cause a false verdict.
+   *
+   * This is the one place a request leaves the machine, so it is also where the
+   * line is held. A record that is not the user's own — `trusted` is false,
+   * which is the default — may only name a host the user allows; anything else
+   * is refused here, before the cache is read, let alone a request made.
+   *
    * @param {unknown} repo - as recorded, unvalidated.
    * @param {unknown} ref
    * @param {string} what - names the record, for the error message.
+   * @param {boolean} [trusted] - whether the record naming the repository is the user's own.
    * @returns {Promise<{sha: string|null, error: string|null}>}
    */
-  async function remoteSha(repo, ref, what = 'the provenance record') {
+  async function remoteSha(repo, ref, what = 'the provenance record', trusted = false) {
     const url = normalizeRepo(repo);
     if (!url) return { sha: null, error: 'invalid repo in ' + what };
     const refGiven = typeof ref === 'string' && ref.length > 0;
     // A ref is never quietly replaced by HEAD: a wrong one should be visible.
     if (refGiven && !validRef(ref)) return { sha: null, error: 'invalid ref in ' + what };
+    if (!trusted) {
+      const refused = hostRefusal(url, allowedHosts);
+      if (refused) return { sha: null, error: refused };
+    }
     const wantRef = refGiven ? ref : 'HEAD';
     const key = url + '#' + wantRef;
 
@@ -678,6 +693,12 @@ export function createScanner(deps) {
 
   // ── phase 2: provenance ─────────────────────────────────────────────────
   // No network here: this only reads the records that are already on disk.
+  //
+  // Every `ask` says whether its record is the user's own (`trusted`). A record
+  // found inside the scanned tree is not: `fromSourceJson` and a lock entry that
+  // came with the project are written by the skill's or the project's author.
+  // The flag travels with the ask to `remoteSha`, the one place a request is
+  // made, which holds such a record to the hosts the user allows.
 
   // A refused repository never enters the result. The record is read out of the
   // skill folder, and the result is shown to a user; a value that failed
@@ -700,10 +721,10 @@ export function createScanner(deps) {
       row.detail = 'invalid ' + (row.repo ? 'ref' : 'repo') + ' in .source.json';
       return null;
     }
-    return { repo: row.repo, ref: row.ref ?? 'HEAD', what: '.source.json' };
+    return { repo: row.repo, ref: row.ref ?? 'HEAD', what: '.source.json', trusted: false };
   }
 
-  function fromLock(row, entry) {
+  function fromLock(row, entry, fromProject) {
     row.manager = 'skills';
     const source = str(entry.sourceUrl) ?? str(entry.source);
     row.repo = normalizeRepo(source) ? source : null;
@@ -721,7 +742,7 @@ export function createScanner(deps) {
       row.detail = 'the skills lock entry records no commit — reinstall it with `npx skills add` to pin one';
       return null;
     }
-    return { repo: row.repo, ref: 'HEAD', what: 'the skills lock entry' };
+    return { repo: row.repo, ref: 'HEAD', what: 'the skills lock entry', trusted: !fromProject };
   }
 
   function fromGit(row, tree) {
@@ -740,7 +761,7 @@ export function createScanner(deps) {
       row.detail = 'the repository holding this skill has no commits';
       return null;
     }
-    return { repo: tree.remote, ref: 'HEAD', what: 'the git remote' };
+    return { repo: tree.remote, ref: 'HEAD', what: 'the git remote', trusted: true };
   }
 
   async function provenanceOf(row, ctx) {
@@ -753,7 +774,9 @@ export function createScanner(deps) {
     }
     if (source.state === 'ok') return { kind: 'source', record: source.record };
     const entry = lockEntryFor(row, ctx.locks);
-    if (entry) return { kind: 'lock', entry };
+    // Which lock file the entry came from decides who wrote it, so it travels
+    // with the entry.
+    if (entry) return { kind: 'lock', entry, fromProject: lockFromProject(row, ctx.locks) };
     if (!ctx.probeGit) return { kind: 'none' };
     const tree = await gitWorkTree(shell, row.dir, ctx);
     if (!tree) return { kind: 'none' };
@@ -771,7 +794,7 @@ export function createScanner(deps) {
     const kind = row.provenance.kind;
     let ask = null;
     if (kind === 'source') ask = fromSourceJson(row, row.provenance.record);
-    else if (kind === 'lock') ask = fromLock(row, row.provenance.entry);
+    else if (kind === 'lock') ask = fromLock(row, row.provenance.entry, row.provenance.fromProject);
     else if (kind === 'git') ask = fromGit(row, row.provenance.tree);
     else if (kind === 'plugin') {
       const p = ctx.plugins.get(row.plugin);
@@ -779,7 +802,8 @@ export function createScanner(deps) {
       if (!p) { row.detail = 'plugin record is unavailable'; return; }
       let v = verdicts.get(p.id);
       if (v === undefined) {
-        v = await pluginStaleness(p, { shell, remoteSha });
+        // A plugin registry is the user's own record: the host it names is theirs to choose.
+        v = await pluginStaleness(p, { shell, remoteSha: (repo, ref) => remoteSha(repo, ref, 'the plugin registry', true) });
         verdicts.set(p.id, v);
       }
       row.repo = v.repo ?? null;
@@ -793,7 +817,9 @@ export function createScanner(deps) {
     row.repoDisplay = repoDisplay(normalizeRepo(row.repo));
     if (!ask) return;
 
-    const remote = await remoteSha(ask.repo, ask.ref, ask.what);
+    // The record says whether it is the user's own; `remoteSha` holds a record
+    // that is not to the hosts the user allows.
+    const remote = await remoteSha(ask.repo, ask.ref, ask.what, ask.trusted);
     if (remote.error) {
       row.status = 'unknown';
       row.detail = remote.error;

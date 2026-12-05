@@ -1,6 +1,6 @@
 {
   "name": "@lzsusc2019/skills-watch",
-  "version": "0.19.0",
+  "version": "0.19.1",
   "description": "Watch installed agent skills and plugins, and flag the managed ones that have fallen behind their upstream. Ships as a DSH plugin, an Agent Skill (Claude Code, Codex, ZCode, ...) and a CLI.",
   "type": "module",
   "license": "MIT",

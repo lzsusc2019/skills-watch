@@ -29,6 +29,8 @@ export const GIT_ENV = Object.freeze({ GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LO
 
 const GIT_TIMEOUT_MS = 8000;
 const SKILL_LOCK = '.skill-lock.json';
+/** A version-shaped directory name: `1.2.3`, `1.2.3-beta.1`, `1.2.3+build`. */
+const VERSION_DIR = /^\d+(?:\.\d+)*(?:[-+][0-9A-Za-z.-]+)?$/;
 
 function isRecord(v) {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -173,6 +175,19 @@ export function lockEntryFor(row, locks) {
   if (!entry) return null;
   // The name alone is not enough: the folder must be where the CLI puts skills.
   return basename(dirname(dir)) === 'skills' ? entry : null;
+}
+
+/**
+ * Whether a skill folder's lock entry comes from the project's own lock file
+ * rather than the global one. A project lock can arrive with the project — it
+ * is the project author's record, not the user's — and the core treats the
+ * repository it names accordingly.
+ * @param {object} row
+ * @param {{projectRoot: string|null}} locks
+ * @returns {boolean}
+ */
+export function lockFromProject(row, locks) {
+  return under(row.realDir || row.dir, locks.projectRoot);
 }
 
 // ── 3. a git work tree ────────────────────────────────────────────────────
@@ -342,7 +357,9 @@ async function codexPlugins(fs, ctx) {
       if (typeof plugin.name !== 'string' || plugin.name.startsWith('.')) continue;
       const base = join(cache, market.name, plugin.name);
       const versions = await listDir(fs, base);
-      const names = (versions ?? []).map((v) => v.name).filter((n) => typeof n === 'string' && !n.startsWith('.'));
+      // Only version-shaped names take part: whatever else sits there is not a
+      // version, and must not be picked as the newest one.
+      const names = (versions ?? []).map((v) => v.name).filter((n) => typeof n === 'string' && VERSION_DIR.test(n));
       names.sort(compareVersions);
       const version = names[names.length - 1];
       if (!version) continue;

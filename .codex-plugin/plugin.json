@@ -1,6 +1,6 @@
 {
   "name": "skills-watch",
-  "version": "0.19.0",
+  "version": "0.19.1",
   "description": "Watch installed agent skills and plugins, and flag the ones that have fallen behind their upstream. Adds the skills-watch skill.",
   "author": {
     "name": "lzsusc2019",

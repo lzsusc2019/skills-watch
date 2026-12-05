@@ -2,7 +2,7 @@
 
 # 🛰️ skills-watch
 
-[![Version](https://img.shields.io/badge/version-0.19.0-2ea44f?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.19.1-2ea44f?style=flat-square)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 [![Platforms](https://img.shields.io/badge/platforms-DSH%20·%20Claude%20Code%20·%20Codex%20·%20Agent%20Skills-6f42c1?style=flat-square)](#-安装)
 [![Runtime](https://img.shields.io/badge/runtime-Node.js%2018%2B-339933?style=flat-square&logo=nodedotjs&logoColor=white)](#)
@@ -163,7 +163,7 @@ node skills/skills-watch/scripts/skills-watch.mjs   # 从 checkout 直接跑
 |---|---|---|
 | `behind` | 托管，上游已经前进 | 黄点 · `behind upstream`，附 `local xxxxxxx → remote yyyyyyy` |
 | `up_to_date` | 托管，本地与上游一致 | 绿点 · `up to date` |
-| `unknown` | 托管，但检查做不了 —— 离线、私有仓库没凭据、记录里没有 commit、网络超时 | 灰点 · `check failed`，附原因 |
+| `unknown` | 托管，但检查做不了 —— 离线、私有仓库没凭据、记录里没有 commit、网络超时、skill 自己的记录点名了放行名单之外的主机 | 灰点 · `check failed`，附原因 |
 | `unmanaged` | 磁盘上没有任何来源记录 | 灰点 · `unmanaged` |
 
 报告按「问题优先」排序：`behind` → `unknown` → `up_to_date` → `unmanaged`，同类按名字。
@@ -194,7 +194,7 @@ node skills/skills-watch/scripts/skills-watch.mjs   # 从 checkout 直接跑
 
 | 字段 | 说明 |
 |---|---|
-| `repo` | `owner/name`，或完整 URL：`https://`、`ssh://`、`git://`、`git@host:path`、`file://`（本地镜像） |
+| `repo` | `owner/name`，或完整 URL：`https://`、`ssh://`、`git://`、`git@host:path`、`file://`（本地镜像）。主机须在放行名单里，见[安全](#-安全) |
 | `ref` | 分支 / tag / `HEAD`，缺省 `HEAD` |
 | `local_sha` | 声明本机内容来自哪个 commit |
 | `synced_at` | 仅记录，不参与判断 |
@@ -216,6 +216,7 @@ skills-watch hook session-start     print a notice when something is behind (rea
   --cwd <dir>        working directory the scan is for (default: the current one)
   --root <dir>       scan only this folder; repeatable, replaces the presets
   --extra-root <dir> scan one more folder; repeatable
+  --allow-host <host> let a skill's own record name one more host; repeatable, comma list, * for any
   --offline          answer from the cache only; never touch the network
   --refresh          ask every upstream again, ignoring cached answers
   --no-plugins       skip the Claude Code / ZCode / Codex plugin registries
@@ -280,6 +281,7 @@ skills-watch hook session-start     print a notice when something is behind (rea
 | `claudeHome` / `codexHome` / `zcodeHome` | 对应的默认目录 | 各 harness 的配置目录 |
 | `bundledSkillDir` | `$DSH_BUNDLED_SKILL_DIR` | 打包技能目录 |
 | `probeGit` | `true` | 没有其它来源时，探不探周围的 git 仓库 |
+| `allowHosts` | 无 | 被扫描文件夹里的记录（`.source.json`、项目级锁文件）还可以点名的额外主机；`['*']` 为不限制，见[安全](#-安全) |
 | `cacheTtlMs` | 24h | 远端 SHA 缓存时长 |
 | `maxSummary` | 100 | 面板上描述压缩后的字符上限 |
 
@@ -308,6 +310,12 @@ skills-watch hook session-start     print a notice when something is behind (rea
 - **两处执行适配器都直接把 argv 交给进程接口**：CLI 用 Node 的 `spawn`（显式 `shell: false`）；DSH 插件用 `ctx.subprocess.spawn({ argv })` —— 文档原话 *"Never shell-interpreted here"*。
 - **适配器自己只肯启动 `git`，而且只接受文本参数。** 两个适配器在启动任何进程之前都先问 `validate.js` 的 `gitArgs()`：换成别的程序、参数里有非字符串、NUL 字节或超长内容，一律拒绝。所以这条保证不依赖调用方有没有校验过——skill 文件夹里的内容连“换个程序”都做不到。
 - **仓库地址和 ref 先过白名单**（`validate.js`）：只接受 `https?`/`ssh`/`git`/`file` 协议的 URL、`git@host:` 形式或 `owner/name`；ref 不能以 `-` 开头（否则 git 会把它当选项）。不通过的不进结果，也不回显。
+- **skill 自己带来的记录，只认公共代码托管站。** `.source.json` 和**项目级**的 `.skill-lock.json` 写在被扫描的文件夹里 —— 主机是 skill 作者或项目作者选的，不是你选的。不加约束的话，它就是让每一台扫描这个文件夹的机器都向指定主机发一次请求的办法。所以这两类记录点名的仓库地址：
+  - 默认放行 `github.com`、`gitlab.com`、`bitbucket.org`、`gitee.com`、`codeberg.org`，以及前三个站官方的 443 端口 SSH 入口（`ssh.github.com`、`altssh.gitlab.com`、`altssh.bitbucket.org`，给封 22 端口的网络用）；镜像站、代理站、长得像的子域名都不在名单里。`file://` 本地镜像没有主机，照常比较；
+  - 别的主机（回环、内网、链路本地地址也一样）**一次请求都不发**，也不写缓存：报告为 `unknown`，`detail` 写明是哪个主机、怎么放行。检查在 `remoteSha()` 里 —— 工具唯一一处对外发请求的函数，默认按「不受信任」处理；
+  - 主机取自 URL 里最后一个 `@` 之后的部分，和 git 的 HTTP 客户端读法一致 —— `https://github.com@evil.example/…` 冒充不了；认不出主机的一律拒绝；
+  - 放行只能由你来给：CLI 的 `--allow-host <host>`，DSH 插件设置的 `allowHosts`（`*` 为不限制）；
+  - **你自己机器上的记录不受此限**：全局锁文件 `~/.agents/.skill-lock.json`、你克隆的仓库的 remote、各 harness 的插件登记。
 - **只读。** 只跑 `git ls-remote`、`rev-parse`、`status --porcelain`、`config --get`、`diff --quiet`，并给 git 设 `GIT_TERMINAL_PROMPT=0`，遇私有仓库不会卡在要凭据上。
 
 > [!NOTE]
@@ -476,15 +484,15 @@ package.json
 ## 📁 目录与测试
 
 ```bash
-npm test              # 四个套件，430 条断言
+npm test              # 四个套件，468 条断言
 npm run verify:dsh    # 真机端到端：装进临时 DSH、启动、调 RPC、用无头 Chrome 打开页面
 ```
 
 | 套件 | 覆盖什么 | 需要 |
 |---|---|---|
-| `test/smoke.js` | 检测核心：四种来源、四种状态、harness 预设、软链与嵌套、离线与缓存、参数校验、进程边界的守卫（`gitArgs`）、DSH 适配器的契约 | 无（内存文件系统 + 桩 shell） |
-| `test/cli.mjs` | 真实临时目录 + 真实 git + 本地 `file://` 远端：状态判定、注入尝试、缓存、三种输出、状态栏与 hook、Node 适配器（含进程组超时） | git |
-| `test/wiring.mjs` | 对着**真实的** DSH 工具链：loader 校验器、registry 注册、真实扫描结果过 wire schema、`subprocess` 上真跑 git、各打包形态的版本与命名一致、SkillHub 发布预检要求的字段 | 本机装有 DSH 0.2 |
+| `test/smoke.js` | 检测核心：四种来源、四种状态、harness 预设、软链与嵌套、离线与缓存、参数校验、进程边界的守卫（`gitArgs`）、主机放行名单（`hostRefusal`）、DSH 适配器的契约 | 无（内存文件系统 + 桩 shell） |
+| `test/cli.mjs` | 真实临时目录 + 真实 git + 本地 `file://` 远端：状态判定、注入尝试、主机放行名单、缓存、三种输出、状态栏与 hook、Node 适配器（含进程组超时） | git |
+| `test/wiring.mjs` | 对着**真实的** DSH 工具链：loader 校验器、registry 注册、真实扫描结果过 wire schema、`subprocess` 上真跑 git（含被拒绝的主机不启动任何进程）、各打包形态的版本与命名一致、SkillHub 发布预检要求的字段 | 本机装有 DSH 0.2 |
 | `test/client-exec.mjs` | 真正执行并渲染浏览器半边：模块表、codec、真实 registry 接受挂载、真实扫描结果画进徽标与面板、会话 cwd 桥接 | react |
 | `test/e2e-dsh.mjs` | 真机：`dsh plugin add` → 启动 → RPC → 无头 Chrome | `dsh`、可选 Chrome |
 

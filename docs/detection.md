@@ -11,10 +11,12 @@ skills-watch 怎么判断一个 skill「从哪来」「算不算落后」。安�
 | 插件 | Claude Code / ZCode / Codex 的插件登记 | `claude-code` / `zcode` / `codex` | `/plugin update` / 在 ZCode 里更新 / Codex 自己更新 |
 | `.source.json` | `SKILL.md` 旁边的记录 | `skills-watch` | 重新同步，并改写记录里的 commit |
 | skills CLI 的锁文件 | `~/.agents/.skill-lock.json`、项目里的 `.skill-lock.json` | `skills` | `npx skills update` |
-| git 仓库 | 技能所在仓库的远端 | `git` | 在那个仓库里 `git pull` |
+| git 仓库 | 技能所在的仓库：向上找最近的 `.git`，远端地址把配置文件当文本读 | `git` | 在那个仓库里 `git pull` |
 | 都没有 | — | — | 显示为 `unmanaged` |
 
 **过去只有 `.source.json` 一种**，而它其实只是作者自己项目里的约定 —— 别的机器上几乎所有 skill 都会显示 `unmanaged`。现在四种来源都认，一台普通的 Claude Code / Codex / ZCode 机器上大多数 skill 都能被跟踪。
+
+git 这一种来源不靠在仓库里运行 git 来找：仓库自己的配置能让 git 执行程序，所以仓库靠看目录项找到，真要问 git 时让它面对一份不带那份配置的只读视图。见[安全](security.md)。
 
 ## 怎么判定落后
 
@@ -25,7 +27,7 @@ skills-watch 怎么判断一个 skill「从哪来」「算不算落后」。安�
 |---|---|---|
 | `behind` | 托管，上游已经前进 | 黄点 · `behind upstream`，附 `local xxxxxxx → remote yyyyyyy` |
 | `up_to_date` | 托管，本地与上游一致 | 绿点 · `up to date` |
-| `unknown` | 托管，但检查做不了 —— 离线、私有仓库没凭据、记录里没有 commit、网络超时、skill 自己的记录点名了放行名单之外的主机 | 灰点 · `check failed`，附原因 |
+| `unknown` | 托管，但检查做不了 —— 离线、私有仓库没凭据、记录里没有 commit、网络超时、skill 自己的记录点名了放行名单之外的主机、技能所在的仓库没法在不读它自身配置的前提下查看 | 灰点 · `check failed`，附原因 |
 | `unmanaged` | 磁盘上没有任何来源记录 | 灰点 · `unmanaged` |
 
 报告按「问题优先」排序：`behind` → `unknown` → `up_to_date` → `unmanaged`，同类按名字。

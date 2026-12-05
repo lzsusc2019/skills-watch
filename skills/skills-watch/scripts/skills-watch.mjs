@@ -11,6 +11,10 @@
 // have to answer in milliseconds and must never wait for the network. They read
 // a snapshot that a full scan left behind; when that snapshot is missing or
 // stale they start a detached scan in the background and say nothing this time.
+// A snapshot belongs to one directory asked about in one way — targets, roots,
+// allowed hosts — and the scan started in the background is asked for the same,
+// so the next answer is about what this call asked about. With --offline no scan
+// is started: it could use the network, and offline promised none.
 //
 // The exit code is 0 whenever a scan ran, even if skills are behind: "behind" is
 // the answer, not a failure, and an agent that sees a non-zero exit tends to
@@ -36,8 +40,8 @@ const USAGE = `skills-watch — which installed agent skills have fallen behind 
 
 Usage
   skills-watch [options]              scan and print a report
-  skills-watch statusline             print one status-line segment (reads a cached scan)
-  skills-watch hook session-start     print a notice when something is behind (reads a cached scan)
+  skills-watch statusline             print one status-line segment (reads a cached scan of the same scope)
+  skills-watch hook session-start     print a notice when something is behind (reads a cached scan of the same scope)
 
 Options
   --targets <list>   harness presets to scan: ${TARGETS.join(', ')} or all (default: all)
@@ -47,6 +51,7 @@ Options
   --allow-host <host> let a skill's own record (.source.json, a project lock
                      file) name one more host; repeatable, comma list, * for any
   --offline          answer from the cache only; never touch the network
+                     (a status line or hook then starts no background scan)
   --refresh          ask every upstream again, ignoring cached answers
   --no-plugins       skip the Claude Code / ZCode / Codex plugin registries
   --no-git           do not probe for a git repository around a skill
@@ -202,28 +207,46 @@ function openShaCache(file) {
   };
 }
 
-function snapshotFile(base, dir) {
-  return join(base, 'snapshot-' + hashOf(dir) + '.json');
+/**
+ * What a scan's answer depends on besides the directory it is for. The fast
+ * faces keep one snapshot per scope, and tell a scan they start the same scope:
+ * a status line asked about one harness is answered about that harness, from a
+ * snapshot made the same way.
+ */
+function scopeOf(opts, home) {
+  return JSON.stringify([
+    home,
+    opts.targets.length > 0 ? opts.targets : ['all'],
+    opts.roots,
+    opts.extraRoots,
+    !opts.noPlugins,
+    !opts.noGit,
+    opts.allowHosts,
+  ]);
+}
+
+function snapshotFile(base, dir, scope) {
+  return join(base, 'snapshot-' + hashOf(dir + '\n' + scope) + '.json');
 }
 
 /** What the fast faces need from a scan: when it ran, and what was behind. */
-async function writeSnapshot(base, dir, out) {
+async function writeSnapshot(base, dir, scope, out) {
   if (!base) return;
   const behind = out.skills
     .filter((s) => s.status === 'behind')
     .map((s) => ({ name: s.name, manager: s.manager, plugin: s.plugin, detail: s.detail }));
   try {
-    await writeJsonAtomic(snapshotFile(base, dir), { at: out.polledAt, cwd: dir, targets: out.targets, summary: out.summary, behind });
+    await writeJsonAtomic(snapshotFile(base, dir, scope), { at: out.polledAt, cwd: dir, targets: out.targets, summary: out.summary, behind });
   } catch {
     // Without a snapshot the fast faces stay silent; they never block on a scan.
   }
 }
 
 /** @returns {Promise<{at: number, summary: object, behind: object[]}|null>} */
-async function readSnapshot(base, dir) {
+async function readSnapshot(base, dir, scope) {
   if (!base) return null;
   try {
-    const parsed = JSON.parse(await readFile(snapshotFile(base, dir), 'utf8'));
+    const parsed = JSON.parse(await readFile(snapshotFile(base, dir, scope), 'utf8'));
     const at = Date.parse(parsed.at);
     if (!Number.isFinite(at) || !parsed.summary) return null;
     return { at, summary: parsed.summary, behind: Array.isArray(parsed.behind) ? parsed.behind : [] };
@@ -232,10 +255,10 @@ async function readSnapshot(base, dir) {
   }
 }
 
-/** Start a detached scan for `dir`, at most once every few minutes per directory. */
-function spawnRefresh({ base, dir, passthrough }) {
+/** Start a detached scan for `dir`, at most once every few minutes per directory and scope. */
+function spawnRefresh({ base, dir, scope, passthrough }) {
   if (!base) return;
-  const lock = join(base, 'refresh-' + hashOf(dir) + '.lock');
+  const lock = join(base, 'refresh-' + hashOf(dir + '\n' + scope) + '.lock');
   try {
     if (Date.now() - statSync(lock).mtimeMs < REFRESH_LOCK_MS) return;
   } catch {
@@ -292,11 +315,12 @@ async function workingDirOf(stream, fallback) {
 
 // ── fast faces ─────────────────────────────────────────────────────────────
 
-async function statusline({ stdin, stdout, cwd, base, passthrough, maxAgeMs }) {
+async function statusline({ stdin, stdout, cwd, base, scope, passthrough, maxAgeMs, offline }) {
   const dir = await workingDirOf(stdin, cwd);
-  const snap = await readSnapshot(base, dir);
+  const snap = await readSnapshot(base, dir, scope);
   if (!snap || Date.now() - snap.at > maxAgeMs) {
-    spawnRefresh({ base, dir, passthrough });
+    // A scan started now could use the network; `--offline` promised none would.
+    if (!offline) spawnRefresh({ base, dir, scope, passthrough });
     return 0;
   }
   const n = snap.summary.behind;
@@ -307,13 +331,14 @@ async function statusline({ stdin, stdout, cwd, base, passthrough, maxAgeMs }) {
   return 0;
 }
 
-async function sessionHook({ stdin, stdout, cwd, base, passthrough, maxAgeMs }) {
+async function sessionHook({ stdin, stdout, cwd, base, scope, passthrough, maxAgeMs, offline }) {
   // A hook must never be the reason a session does not start: any failure here is silence.
   try {
     const dir = await workingDirOf(stdin, cwd);
-    const snap = await readSnapshot(base, dir);
+    const snap = await readSnapshot(base, dir, scope);
     if (!snap || Date.now() - snap.at > maxAgeMs) {
-      spawnRefresh({ base, dir, passthrough });
+      // A scan started now could use the network; `--offline` promised none would.
+      if (!offline) spawnRefresh({ base, dir, scope, passthrough });
       return 0;
     }
     const n = snap.summary.behind;
@@ -546,7 +571,7 @@ export async function scan(opts) {
   });
   const out = await scanner.poll();
   if (cache) await cache.save();
-  await writeSnapshot(base, cwd, out);
+  await writeSnapshot(base, cwd, scopeOf(opts, home), out);
   return { out, version: await readVersion(), home };
 }
 
@@ -572,16 +597,22 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   const home = opts.home || process.env.HOME || homedir();
   const cwd = opts.cwd || process.cwd();
   const base = cacheHome(opts, home);
-  // What a background scan started by a fast face must be told to scan the same
-  // way this process would have.
+  // What a background scan started by a fast face must be told, so that it
+  // scans the way this process would have asked for a scan. `--offline` is not
+  // among them: offline, no scan is started at all.
   const passthrough = [
     ...(opts.home ? ['--home', opts.home] : []),
+    ...opts.targets.flatMap((t) => ['--targets', t]),
+    ...opts.roots.flatMap((r) => ['--root', r]),
+    ...opts.extraRoots.flatMap((r) => ['--extra-root', r]),
     ...(opts.noPlugins ? ['--no-plugins'] : []),
     ...(opts.noGit ? ['--no-git'] : []),
-    ...(opts.allowHosts.flatMap((h) => ['--allow-host', h])),
+    ...opts.allowHosts.flatMap((h) => ['--allow-host', h]),
   ];
-  if (opts.command === 'statusline') return statusline({ stdin, stdout, cwd, base, passthrough, maxAgeMs: opts.maxAgeMs });
-  if (opts.command === 'hook session-start') return sessionHook({ stdin, stdout, cwd, base, passthrough, maxAgeMs: opts.maxAgeMs });
+  const scope = scopeOf(opts, home);
+  const fast = { base, scope, passthrough, maxAgeMs: opts.maxAgeMs, offline: opts.offline };
+  if (opts.command === 'statusline') return statusline({ stdin, stdout, cwd, ...fast });
+  if (opts.command === 'hook session-start') return sessionHook({ stdin, stdout, cwd, ...fast });
   if (opts.command === 'hook') { stderr.write('skills-watch: name the hook — `hook session-start`\n'); return 2; }
 
   try {

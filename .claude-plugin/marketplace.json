@@ -6,14 +6,14 @@
   },
   "metadata": {
     "description": "Watch installed agent skills and plugins, and flag the ones that have fallen behind their upstream.",
-    "version": "0.19.1"
+    "version": "0.19.2"
   },
   "plugins": [
     {
       "name": "skills-watch",
       "source": "./",
       "description": "Watch installed agent skills and plugins, and flag the ones that have fallen behind their upstream. Adds the skills-watch skill.",
-      "version": "0.19.1",
+      "version": "0.19.2",
       "category": "productivity",
       "keywords": [
         "agent-skills",

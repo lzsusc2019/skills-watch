@@ -7,7 +7,10 @@
 //   stat()   answers undefined for a missing path, which is the absence signal;
 //   listDir() throws for what cannot be listed, and says nothing about why;
 //   run()    takes an argv, and starts git with it — no shell anywhere, and
-//            no other program.
+//            no other program. For a repository the scan is inspecting
+//            (`options.repo`), git answers from a view of it that carries
+//            none of its configuration: a repository's settings can name
+//            programs for git to run, and a skill folder can arrive with one.
 //
 // The last point is the whole reason the core speaks argv. A repository URL is
 // read out of a skill folder, i.e. out of something being inspected, and the
@@ -19,11 +22,20 @@ import { stat, readdir, readFile, realpath } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { gitArgs } from './validate.js';
+import { openGitView } from './gitview.js';
 
 const MAX_OUTPUT = 4 * 1024 * 1024;
 
 function typeOf(s) {
   return s.isDirectory() ? 'directory' : (s.isFile() ? 'file' : 'other');
+}
+
+/** What a call about a repository answers when no view of it could be made: nothing was run. */
+function noView() {
+  return {
+    exitCode: null, stdout: '', timedOut: false, refused: true,
+    stderr: 'skills-watch: refused — the repository could not be prepared for reading without its own configuration',
+  };
 }
 
 /**
@@ -160,10 +172,30 @@ export function createNodeShell(defaults = {}) {
           stderr: 'skills-watch: refused — this adapter starts git, and only with text arguments',
         };
       }
+      const env = { ...(defaults.env ?? process.env), ...(options.env ?? {}) };
+      const timeoutMs = options.timeoutMs ?? 12000;
+      // A repository the scan is inspecting is never run in. Its configuration
+      // can name programs for git to run, so git answers from a view of it
+      // that carries none — and from no directory of the repository itself.
+      if (options.repo) {
+        let view;
+        try {
+          view = await openGitView(options.repo);
+        } catch {
+          return noView();
+        }
+        try {
+          return await runProcess(['--git-dir=' + view.gitDir, '--work-tree=' + view.workTree, ...args], {
+            workdir: view.gitDir, timeoutMs, env: view.env(env),
+          });
+        } finally {
+          await view.dispose();
+        }
+      }
       return runProcess(args, {
         workdir: options.workdir || defaults.workdir || process.cwd(),
-        timeoutMs: options.timeoutMs ?? 12000,
-        env: { ...(defaults.env ?? process.env), ...(options.env ?? {}) },
+        timeoutMs,
+        env,
       });
     },
   };

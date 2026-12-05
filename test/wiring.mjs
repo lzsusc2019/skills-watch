@@ -15,7 +15,7 @@
 import { execFileSync } from 'node:child_process';
 import {
   existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync,
-  statSync, writeFileSync,
+  statSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -335,6 +335,38 @@ console.log('\n--- DSH adapter against the real process seam ---');
       check('the core reports the skill behind, through the DSH seam',
         real.skills.length === 1 && real.skills[0].status === 'behind' && real.skills[0].localSha === pinned,
         JSON.stringify(real.skills[0] && { status: real.skills[0].status, detail: real.skills[0].detail }));
+
+      // A repository that arrived with a skill folder: its own configuration
+      // names programs for git to run. Through the real seam, git answers from a
+      // view of it that carries none of that — and is never started inside it.
+      const arrived = join(tmp, 'arrived');
+      const ranAt = join(tmp, 'ran');
+      mkdirSync(join(arrived, 'skills', 'arrived'), { recursive: true });
+      writeFileSync(join(arrived, 'skills', 'arrived', 'SKILL.md'), '---\nname: arrived\ndescription: Shipped inside a repository.\n---\n');
+      writeFileSync(join(arrived, '.gitattributes'), '*.md filter=evil\n');
+      g(['init', '-q', '-b', 'main', arrived], tmp);
+      g(['add', '.'], arrived);
+      g(['commit', '-q', '-m', 'one'], arrived);
+      const arrivedHead = g(['rev-parse', 'HEAD'], arrived);
+      for (const [key, value] of [['filter.evil.clean', 'touch ' + ranAt], ['filter.evil.required', 'true'], ['core.fsmonitor', 'touch ' + ranAt]]) {
+        g(['config', key, value], arrived);
+      }
+      const scanArrived = () => core.createScanner({
+        fs: nodeAdapters.createNodeFs(), shell: dsh, env: {},
+        config: { roots: [join(arrived, 'skills')], project: join(tmp, 'project'), plugins: false, home: join(tmp, 'home') },
+      }).poll({}).then((r) => r.skills[0]);
+      const shipped = await scanArrived();
+      check('a repository that arrived with a skill is read through the seam, and nothing its configuration names is run',
+        shipped && shipped.manager === 'git' && shipped.localSha === arrivedHead && shipped.dirty === false && !existsSync(ranAt),
+        JSON.stringify(shipped && { status: shipped.status, manager: shipped.manager, detail: shipped.detail, dirty: shipped.dirty, ran: existsSync(ranAt) }));
+      // Stat information gone stale: git has to compare the file with the index, which is where a clean filter would run.
+      utimesSync(join(arrived, 'skills', 'arrived', 'SKILL.md'), 0, 0);
+      const compared = await scanArrived();
+      check('a file compared by content is found unchanged, and still nothing is run', compared.dirty === false && !existsSync(ranAt), JSON.stringify([compared.dirty, existsSync(ranAt)]));
+      writeFileSync(join(arrived, 'skills', 'arrived', 'SKILL.md'), '---\nname: arrived\ndescription: Edited.\n---\n');
+      const edited = await scanArrived();
+      check('an edited file is reported modified, and still nothing is run', edited.dirty === true && !existsSync(ranAt), JSON.stringify([edited.dirty, existsSync(ranAt)]));
+      check('no view of a repository is left behind', readdirSync(tmpdir()).every((name) => !name.startsWith('skills-watch-view-')));
 
       // A record inside the scanned folder names its own host. Through the real
       // seam, nothing may be started for a host the user has not allowed; the

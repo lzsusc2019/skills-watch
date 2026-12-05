@@ -2,7 +2,7 @@
 
 # 🛰️ skills-watch
 
-[![Version](https://img.shields.io/badge/version-0.19.1-2ea44f?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.19.2-2ea44f?style=flat-square)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 [![Platforms](https://img.shields.io/badge/platforms-DSH%20·%20Claude%20Code%20·%20Codex%20·%20Agent%20Skills-6f42c1?style=flat-square)](#-安装)
 [![Runtime](https://img.shields.io/badge/runtime-Node.js%2018%2B-339933?style=flat-square&logo=nodedotjs&logoColor=white)](#)
@@ -58,7 +58,7 @@ DSH 也可以装 npm 包：`dsh plugin --profile web add @lzsusc2019/skills-watc
 ## 📄 报告长什么样
 
 ```text
-skills-watch 0.19.1 · checked 12/5/2026, 9:28:21 PM · targets dsh,claude,codex,zcode,agents
+skills-watch 0.19.2 · checked 12/5/2026, 9:28:21 PM · targets dsh,claude,codex,zcode,agents
 65 skills · 48 managed · 2 behind · 41 up to date · 5 check failed · 17 unmanaged · 19 plugins (46 skills)
 
  ⬆ tdd                               behind upstream
@@ -97,7 +97,7 @@ update  skills CLI: npx skills update
 |---|---|
 | `behind` | 托管，上游已经前进 —— 附 `local xxxxxxx → remote yyyyyyy` |
 | `up_to_date` | 托管，本地与上游一致 |
-| `unknown` | 托管，但检查做不了 —— 离线、私有仓库没凭据、记录里没有 commit、网络超时、skill 自己的记录点名了放行名单之外的主机 |
+| `unknown` | 托管，但检查做不了 —— 离线、私有仓库没凭据、记录里没有 commit、网络超时、skill 自己的记录点名了放行名单之外的主机、技能所在的仓库没法在不读它自身配置的前提下查看 |
 | `unmanaged` | 磁盘上没有任何来源记录 |
 
 - **没有后台定时器，`unknown` 不算过期。** 不轮询；远端 SHA 缓存 24 小时，检查失败的只缓存 5 分钟。离线时显示灰色而不提示，避免误报。
@@ -123,7 +123,7 @@ skills-watch hook session-start     print a notice when something is behind (rea
   --json | --markdown | --quiet | --strict
 ```
 
-`--strict` 让「有 skill 落后」时退出码为 1，适合 CI。`statusline` 和 `hook session-start` 不等待扫描 —— 读上一次结果的快照，太旧就在后台重扫，所以接进 Claude Code 的状态栏和会话 hook 都不会拖慢会话。
+`--strict` 让「有 skill 落后」时退出码为 1，适合 CI。`statusline` 和 `hook session-start` 不等待扫描 —— 读上一次结果的快照，太旧就在后台重扫，所以接进 Claude Code 的状态栏和会话 hook 都不会拖慢会话。快照按「目录 + 扫描范围」各存一份，后台重扫沿用同样的范围；带 `--offline` 时不起后台扫描。
 
 全部选项、扫描哪些目录、DSH 插件的配置键（`targets`、`extraRoots`、`allowHosts`…）见[配置](docs/configuration.md)。
 
@@ -136,7 +136,8 @@ skills-watch hook session-start     print a notice when something is behind (rea
 - **核心只产出 argv，从不拼命令字符串。** 没有 `shell: true`，没有引号，没有转义。两个执行适配器只肯启动 `git`，且只接受文本参数 —— skill 文件夹里的内容连「换个程序」都做不到。
 - **仓库地址和 ref 先过白名单。** 不通过的不进结果，也不回显。
 - **skill 自己带来的记录，只认公共代码托管站。** `.source.json` 和项目级 `.skill-lock.json` 点名的仓库，主机必须在放行名单里（GitHub、GitLab、Bitbucket、Gitee、Codeberg 及其官方的 443 端口 SSH 入口）；别的主机 —— 包括回环和内网地址 —— **一次请求都不发**。放行只能由你来给：`--allow-host` / `allowHosts`。
-- **只读。** 只跑 `git ls-remote`、`rev-parse`、`status --porcelain`、`config --get`、`diff --quiet`，遇私有仓库不会卡在要凭据上。
+- **不在「随技能一起来的仓库」里运行 git。** 仓库自己的配置能让 git 执行程序（`core.fsmonitor`、`filter.*.clean`）。所以仓库靠看目录项找到，远端地址把配置文件当文本读；真要问 git 时，它面对的是一份不带那份配置的只读视图。
+- **只读。** 只跑 `git ls-remote`、`rev-parse`、`status --porcelain`、`diff --quiet`，遇私有仓库不会卡在要凭据上。
 
 > [!NOTE]
 > 在 DSH 里，git 是通过 `subprocess` 服务启动的，**不经过 bash 工具的沙箱** —— 它需要联网做 `git ls-remote`。跑的全是只读的 git 查询，命令里的路径来自你自己的 skill 目录。
@@ -156,7 +157,7 @@ skills-watch hook session-start     print a notice when something is behind (rea
 ## 🧑‍💻 开发
 
 ```bash
-npm test              # 四个套件，468 条断言；缺工具链的套件打印 SKIP
+npm test              # 四个套件，503 条断言；缺工具链的套件打印 SKIP
 npm run verify:dsh    # 真机端到端：装进临时 DSH、启动、调 RPC、用无头 Chrome 打开页面
 ```
 

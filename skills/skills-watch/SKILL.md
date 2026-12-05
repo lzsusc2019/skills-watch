@@ -5,12 +5,12 @@ license: MIT
 compatibility: Requires Node.js 18+ and git. Upstream checks need network access; --offline works without it.
 slug: skills-watch
 displayName: Skills Watch（技能更新巡检）
-version: "0.19.1"
+version: "0.19.2"
 summary: 只读巡检本机已安装的 Agent 技能与插件，指出哪些落后于上游、各自该怎么更新；不会自动安装、更新或删除任何东西。
 homepage: https://github.com/lzsusc2019/skills-watch
 metadata:
   author: lzsusc2019
-  version: "0.19.1"
+  version: "0.19.2"
 ---
 
 # skills-watch
@@ -46,7 +46,7 @@ Every row is in one of four states:
 |---|---|
 | `behind` | The upstream moved on since the skill was installed. |
 | `up_to_date` | Installed from the current upstream commit or version. |
-| `unknown` | Managed, but the check could not be made — offline, a private repository, a record with no commit, or a host the skill's own record names that is not allowed. `detail` says which. |
+| `unknown` | Managed, but the check could not be made — offline, a private repository, a record with no commit, a host the skill's own record names that is not allowed, or a repository that could not be read without its own configuration. `detail` says which. |
 | `unmanaged` | Nothing on disk says where this skill came from, so there is nothing to compare. |
 
 `manager` names what installed the skill and therefore what updates it:
@@ -85,6 +85,19 @@ enough — say "its repository moved", not "this skill changed".
   `{"repo": "owner/repo", "ref": "HEAD", "local_sha": "<full commit id>", "synced_at": "<ISO date>"}`.
   A host other than the public forges is contacted only after the user allows
   it (`--allow-host`).
+
+## Safety
+
+- Nothing is updated, installed or deleted. The only program started is `git`,
+  with an argument list and never through a shell, and only for read-only
+  queries: `ls-remote`, `rev-parse`, `status --porcelain`, `diff --quiet`.
+- Git is never run inside a repository that arrived with a skill. A repository's
+  own settings can make git run a program (`core.fsmonitor`, `filter.*.clean`),
+  so git reads such a repository through a view of it that carries none of its
+  configuration, and the repository is found by looking, not by asking git.
+- A record inside a skill folder — `.source.json`, a project lock file — may
+  only name a public forge; any other host is contacted only after the user
+  allows it.
 
 ## If it does not run
 

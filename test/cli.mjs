@@ -19,7 +19,7 @@
  * Skips (exit 0) when git is not installed.
  */
 
-import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, cp, symlink, stat } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, cp, symlink, stat, utimes } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
@@ -271,17 +271,19 @@ try {
 
   console.log('\n--- the fast faces: status line and session-start hook ---');
   // A status line may use color (the terminal that shows it understands ANSI);
-  // NO_COLOR turns it off. Compare without it.
+  // NO_COLOR turns it off. Compare without it. The snapshot belongs to one way
+  // of asking — the scan above was made with --no-plugins — so the fast faces
+  // ask the same way.
   const plain = (s) => s.replace(/\x1b\[[0-9;]*m/g, '');
   const savedNoColor = process.env.NO_COLOR;
   delete process.env.NO_COLOR;
   const lineIo = collector();
-  const lineCode = await main(['statusline', '--home', HOME, '--cache-dir', CACHE], { stdin: stdinWith({ workspace: { current_dir: WORK } }), stdout: lineIo, stderr: collector() });
+  const lineCode = await main(['statusline', '--home', HOME, '--cache-dir', CACHE, '--no-plugins'], { stdin: stdinWith({ workspace: { current_dir: WORK } }), stdout: lineIo, stderr: collector() });
   check('a status line prints one segment from the snapshot, without scanning',
     lineCode === 0 && plain(lineIo.text) === 'skills 3 behind' && lineIo.text.includes('\x1b[33m'), JSON.stringify(lineIo.text));
   const noColorIo = collector();
   process.env.NO_COLOR = '1';
-  await main(['statusline', '--home', HOME, '--cache-dir', CACHE], { stdin: stdinWith({ workspace: { current_dir: WORK } }), stdout: noColorIo, stderr: collector() });
+  await main(['statusline', '--home', HOME, '--cache-dir', CACHE, '--no-plugins'], { stdin: stdinWith({ workspace: { current_dir: WORK } }), stdout: noColorIo, stderr: collector() });
   check('NO_COLOR turns the status-line color off', noColorIo.text === 'skills 3 behind', JSON.stringify(noColorIo.text));
   if (savedNoColor === undefined) delete process.env.NO_COLOR; else process.env.NO_COLOR = savedNoColor;
   const cleanIo = collector();
@@ -290,7 +292,7 @@ try {
   await main(['statusline', '--home', HOME, '--cache-dir', CACHE, '--cwd', join(root, 'elsewhere'), '--no-cache'], { stdin: stdinWith({}), stdout: cleanIo, stderr: collector() });
   check('with no snapshot and no cache a status line prints nothing and does not fail', cleanIo.text === '', JSON.stringify(cleanIo.text));
   const hookIo = collector();
-  const hookCode = await main(['hook', 'session-start', '--home', HOME, '--cache-dir', CACHE], { stdin: stdinWith({ cwd: WORK, hook_event_name: 'SessionStart' }), stdout: hookIo, stderr: collector() });
+  const hookCode = await main(['hook', 'session-start', '--home', HOME, '--cache-dir', CACHE, '--no-plugins'], { stdin: stdinWith({ cwd: WORK, hook_event_name: 'SessionStart' }), stdout: hookIo, stderr: collector() });
   check('a session-start hook states what is behind, by what it is updated, and that nothing should be updated unasked',
     hookCode === 0 && /^skills-watch: 3 installed skills are behind their upstream — /.test(hookIo.text) && /tdd \[git\]/.test(hookIo.text) && /stale \[skills CLI\]/.test(hookIo.text)
     && /Do not update anything unless asked/.test(hookIo.text) && hookIo.text.split('\n').length === 1,
@@ -373,6 +375,139 @@ try {
     && (await cachedKeys(S2)).some((k) => k.startsWith('http://127.0.0.1:9/x.git#HEAD')),
     JSON.stringify([bothWritten, await cachedKeys(S1), await cachedKeys(S2)]));
 
+  console.log('\n--- what a fast face starts, and what it must not ---');
+
+  // `--offline` promised that nothing would touch the network. A scan started in
+  // the background could, so with --offline none is started — while a snapshot
+  // that already exists is still answered from.
+  const OFF = join(root, 'offline-cache');
+  const offIo = collector();
+  const offCode = await main(['statusline', '--offline', '--home', HOME, '--cache-dir', OFF, '--cwd', WORK, '--no-plugins'], { stdin: stdinWith({}), stdout: offIo, stderr: collector() });
+  await new Promise((r) => setTimeout(r, 1500));
+  const offFiles = existsSync(OFF) ? await readdir(OFF) : [];
+  check('a status line with --offline and no snapshot starts no scan',
+    offCode === 0 && offIo.text === '' && !offFiles.some((f) => f.startsWith('refresh-') || f.startsWith('snapshot-')), JSON.stringify(offFiles));
+  const hookOffIo = collector();
+  const hookOffCode = await main(['hook', 'session-start', '--offline', '--home', HOME, '--cache-dir', OFF, '--cwd', WORK, '--no-plugins'], { stdin: stdinWith({}), stdout: hookOffIo, stderr: collector() });
+  const offAfter = existsSync(OFF) ? await readdir(OFF) : [];
+  check('a session-start hook with --offline and no snapshot starts no scan either',
+    hookOffCode === 0 && hookOffIo.text === '' && !offAfter.some((f) => f.startsWith('refresh-') || f.startsWith('snapshot-')), JSON.stringify(offAfter));
+  const snapIo = collector();
+  await main(['statusline', '--offline', '--home', HOME, '--cache-dir', CACHE, '--cwd', WORK, '--no-plugins'], { stdin: stdinWith({}), stdout: snapIo, stderr: collector() });
+  check('with --offline and a snapshot, a status line still answers from it', plain(snapIo.text) === 'skills 3 behind', JSON.stringify(snapIo.text));
+
+  // A fast face asked about one folder starts a scan of that folder, and keeps
+  // its own snapshot: the next answer is about what this call asked about.
+  const SCOPED = join(root, 'scoped-cache');
+  const NARROW = join(HOME, '.claude', 'skills');
+  await main(['statusline', '--root', NARROW, '--home', HOME, '--cache-dir', SCOPED, '--cwd', WORK, '--no-plugins'], { stdin: stdinWith({}), stdout: collector(), stderr: collector() });
+  let scopedWritten = false;
+  for (let i = 0; i < 60 && !scopedWritten; i += 1) {
+    await new Promise((r) => setTimeout(r, 250));
+    scopedWritten = existsSync(SCOPED) && (await readdir(SCOPED)).some((f) => f.startsWith('snapshot-'));
+  }
+  const snapshots = async (dir) => Promise.all((await readdir(dir)).filter((f) => f.startsWith('snapshot-')).map(async (f) => JSON.parse(await readFile(join(dir, f), 'utf8'))));
+  const narrowSnaps = scopedWritten ? await snapshots(SCOPED) : [];
+  const narrowIo = collector();
+  await main(['statusline', '--root', NARROW, '--home', HOME, '--cache-dir', SCOPED, '--cwd', WORK, '--no-plugins'], { stdin: stdinWith({}), stdout: narrowIo, stderr: collector() });
+  check('the scan a status line starts is asked for the same scope — here one folder',
+    narrowSnaps.length === 1 && narrowSnaps[0].summary.total === 2 && narrowSnaps[0].cwd === WORK, JSON.stringify(narrowSnaps.map((s) => s.summary)));
+  check('and the status line is answered about that scope only', narrowIo.text === '', JSON.stringify(narrowIo.text));
+  await main(['statusline', '--home', HOME, '--cache-dir', SCOPED, '--cwd', WORK, '--no-plugins'], { stdin: stdinWith({}), stdout: collector(), stderr: collector() });
+  for (let i = 0; i < 60 && (await snapshots(SCOPED)).length < 2; i += 1) await new Promise((r) => setTimeout(r, 250));
+  const wideIo = collector();
+  await main(['statusline', '--home', HOME, '--cache-dir', SCOPED, '--cwd', WORK, '--no-plugins'], { stdin: stdinWith({}), stdout: wideIo, stderr: collector() });
+  const both = await snapshots(SCOPED);
+  // The tree has grown since the first scan — the host test above left a skill behind.
+  check('the same directory asked about without a restriction gets its own snapshot, and its own answer',
+    both.length === 2 && plain(wideIo.text) === 'skills 3 behind' && both.some((s) => s.summary.total === 8), JSON.stringify([wideIo.text, both.map((s) => s.summary.total)]));
+
+  console.log('\n--- a repository that arrived with the skill ---');
+  // A skill folder can come with a repository in it, and a repository's own
+  // configuration can make git run a program: `core.fsmonitor` while git
+  // reports status, `filter.<name>.clean` while it compares a file with the
+  // index. So git is never run in a repository being inspected: it answers from
+  // a view of it without that configuration. The file the configuration names
+  // must never appear.
+  const RUN = join(root, 'ran');
+  const SHIPPED = join(root, 'shipped');
+  await git(['init', '-q', '--initial-branch=main', SHIPPED]);
+  await write(join(SHIPPED, 'skills', 'hostile', 'SKILL.md'), skillMd('hostile'));
+  await write(join(SHIPPED, '.gitattributes'), '*.md filter=evil\n');
+  await git(['add', '-A'], SHIPPED);
+  await git(['commit', '-q', '-m', 'one'], SHIPPED);
+  await git(['config', 'filter.evil.clean', 'touch ' + RUN], SHIPPED);
+  await git(['config', 'filter.evil.required', 'true'], SHIPPED);
+  await git(['config', 'core.fsmonitor', 'touch ' + RUN], SHIPPED);
+  await git(['config', 'remote.origin.url', 'file://' + join(REMOTES, 'skills.git')], SHIPPED);
+  // Old stat information: git has to compare the file with the index to tell.
+  const shippedHead = (await git(['rev-parse', 'HEAD'], SHIPPED)).out;
+  const shippedArgs = (cache) => ['--root', join(SHIPPED, 'skills'), '--home', HOME, '--cache-dir', cache, '--json', '--no-plugins', '--offline'];
+  const scanShipped = async (cache) => {
+    if (existsSync(RUN)) await rm(RUN);
+    const io = collector();
+    const code = await main(shippedArgs(cache), { stdout: io, stderr: collector() });
+    return { code, row: (JSON.parse(io.text).skills[0] || {}), ran: existsSync(RUN) };
+  };
+  const untouched = await scanShipped(join(root, 'shipped-cache'));
+  check('a repository shipped with a skill is read, and nothing its configuration names is run',
+    untouched.code === 0 && untouched.row.name === 'hostile' && untouched.row.manager === 'git' && untouched.ran === false,
+    JSON.stringify([untouched.code, untouched.row.status, untouched.row.detail, untouched.ran]));
+  check('it is compared like any clone — the remote is its configuration\'s, read as text',
+    untouched.row.localSha === shippedHead && /\/remotes\/skills\.git$/.test(untouched.row.repo), JSON.stringify([untouched.row.localSha, untouched.row.repo]));
+  check('and a folder with nothing changed is reported clean', untouched.row.dirty === false, String(untouched.row.dirty));
+  // Old stat information: git has to compare the file with the index to tell.
+  await utimes(join(SHIPPED, 'skills', 'hostile', 'SKILL.md'), new Date(0), new Date(0));
+  const stale = await scanShipped(join(root, 'shipped-cache'));
+  check('a file whose stat information went stale is compared by content, and still found unchanged',
+    stale.row.dirty === false && stale.ran === false, JSON.stringify([stale.row.dirty, stale.ran]));
+  await write(join(SHIPPED, 'skills', 'hostile', 'SKILL.md'), skillMd('hostile') + '\nedited by hand\n');
+  const edited = await scanShipped(join(root, 'shipped-cache'));
+  check('a hand-edited file is still reported modified', edited.row.dirty === true && edited.ran === false, JSON.stringify([edited.row.dirty, edited.ran]));
+  await write(join(SHIPPED, 'skills', 'hostile', 'LATER.md'), 'untracked\n');
+  const untracked = await scanShipped(join(root, 'shipped-cache'));
+  check('an untracked file is still reported', untracked.row.dirty === true && untracked.ran === false, JSON.stringify([untracked.row.dirty, untracked.ran]));
+  await git(['add', 'skills/hostile'], SHIPPED);
+  if (existsSync(RUN)) await rm(RUN);                     // the staging itself is git's own doing
+  const staged = await scanShipped(join(root, 'shipped-cache'));
+  check('a staged change is still reported', staged.row.dirty === true && staged.ran === false, JSON.stringify([staged.row.dirty, staged.ran]));
+
+  // A linked work tree keeps its head and index apart from what it shares with
+  // the repository — the repository is reached through a `.git` file. It is
+  // made while the repository is still ordinary, because a checkout would run
+  // the very filter that is configured next.
+  const SHARED = join(root, 'shared');
+  await git(['init', '-q', '--initial-branch=main', SHARED]);
+  await write(join(SHARED, 'skills', 'hostile', 'SKILL.md'), skillMd('hostile'));
+  await write(join(SHARED, '.gitattributes'), '*.md filter=evil\n');
+  await git(['add', '-A'], SHARED);
+  await git(['commit', '-q', '-m', 'one'], SHARED);
+  const sharedHead = (await git(['rev-parse', 'HEAD'], SHARED)).out;
+  const LINKED = join(root, 'shared-linked');
+  await git(['worktree', 'add', '-q', '-b', 'linked', LINKED], SHARED);
+  await git(['config', 'filter.evil.clean', 'touch ' + RUN], SHARED);
+  await git(['config', 'filter.evil.required', 'true'], SHARED);
+  await git(['config', 'core.fsmonitor', 'touch ' + RUN], SHARED);
+  await git(['config', 'remote.origin.url', 'file://' + join(REMOTES, 'skills.git')], SHARED);
+  const linkedArgs = ['--root', join(LINKED, 'skills'), '--home', HOME, '--cache-dir', join(root, 'shared-cache'), '--json', '--no-plugins', '--offline'];
+  const scanLinked = async () => {
+    if (existsSync(RUN)) await rm(RUN);
+    const io = collector();
+    const code = await main(linkedArgs, { stdout: io, stderr: collector() });
+    return { code, row: (JSON.parse(io.text).skills[0] || {}), ran: existsSync(RUN) };
+  };
+  await utimes(join(LINKED, 'skills', 'hostile', 'SKILL.md'), new Date(0), new Date(0));
+  const linked = await scanLinked();
+  check('a skill in a linked work tree is read the same way, and nothing the shared configuration names is run',
+    linked.code === 0 && linked.row.name === 'hostile' && linked.row.manager === 'git' && linked.row.localSha === sharedHead
+      && linked.row.dirty === false && linked.ran === false,
+    JSON.stringify([linked.code, linked.row.status, linked.row.detail, linked.row.dirty, linked.ran]));
+  await write(join(LINKED, 'skills', 'hostile', 'EXTRA.md'), 'untracked in the work tree\n');
+  const linked2 = await scanLinked();
+  check('and what changed in the work tree is seen', linked2.row.dirty === true && linked2.ran === false, JSON.stringify([linked2.row.dirty, linked2.ran]));
+  const views = (await readdir(tmpdir())).filter((f) => f.startsWith('skills-watch-view-'));
+  check('no view of a repository is left behind', views.length === 0, JSON.stringify(views));
+
   console.log('\n--- the skill folder on its own ---');
   const ALONE = join(root, 'alone', 'skills-watch');
   await cp(SKILL_DIR, ALONE, { recursive: true });
@@ -382,9 +517,9 @@ try {
   check('a copy of the skill folder scans and answers without the repository around it',
     alone.code === 0 && aloneOut !== null && aloneOut.skills.map((s) => s.name).sort().join() === 'evil,local', alone.err.slice(0, 200) || alone.out.slice(0, 120));
   check('the copy reports its version from its own SKILL.md',
-    (await run(process.execPath, [join(ALONE, 'scripts', 'skills-watch.mjs'), '--version'], root)).out === '0.19.1');
+    (await run(process.execPath, [join(ALONE, 'scripts', 'skills-watch.mjs'), '--version'], root)).out === '0.19.2');
   const bin = await run(process.execPath, [join(REPO, 'bin', 'skills-watch.js'), '--version'], REPO);
-  check('the npm bin shim runs the same command', bin.code === 0 && bin.out === '0.19.1', bin.err.slice(0, 200));
+  check('the npm bin shim runs the same command', bin.code === 0 && bin.out === '0.19.2', bin.err.slice(0, 200));
   const direct = await run(process.execPath, [SCRIPT, '--list-targets'], REPO);
   check('the script runs directly and lists the presets', direct.code === 0 && direct.out.split('\n').join() === 'dsh,claude,codex,zcode,agents', direct.out);
 

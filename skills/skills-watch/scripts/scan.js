@@ -747,6 +747,12 @@ export function createScanner(deps) {
 
   function fromGit(row, tree) {
     row.manager = 'git';
+    // The repository was found, but git could not be let read it as it is.
+    if (tree.reason) {
+      row.status = 'unknown';
+      row.detail = tree.reason;
+      return null;
+    }
     row.repo = tree.remote;
     row.ref = 'HEAD';
     row.localSha = tree.head;
@@ -778,11 +784,12 @@ export function createScanner(deps) {
     // with the entry.
     if (entry) return { kind: 'lock', entry, fromProject: lockFromProject(row, ctx.locks) };
     if (!ctx.probeGit) return { kind: 'none' };
-    const tree = await gitWorkTree(shell, row.dir, ctx);
+    const tree = await gitWorkTree(shell, fs, row.dir, ctx);
     if (!tree) return { kind: 'none' };
     if (tree.inProject) {
       row.dirty = tree.dirty;
-      row.detail = 'versioned with this repository' + (tree.remote ? ' (' + repoDisplay(tree.remote) + ')' : '');
+      row.detail = 'versioned with this repository' + (tree.remote ? ' (' + repoDisplay(tree.remote) + ')' : '')
+        + (tree.reason ? ' — ' + tree.reason : '');
       return { kind: 'none' };
     }
     return { kind: 'git', tree };

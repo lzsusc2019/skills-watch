@@ -6,8 +6,8 @@ CLI 的全部选项、扫描哪些目录、DSH 插件的配置键。安装见 [R
 
 ```text
 skills-watch [options]              scan and print a report
-skills-watch statusline             print one status-line segment (reads a cached scan)
-skills-watch hook session-start     print a notice when something is behind (reads a cached scan)
+skills-watch statusline             print one status-line segment (reads a cached scan of the same scope)
+skills-watch hook session-start     print a notice when something is behind (reads a cached scan of the same scope)
 
   --targets <list>   harness presets to scan: dsh, claude, codex, zcode, agents or all (default: all)
   --cwd <dir>        working directory the scan is for (default: the current one)
@@ -15,6 +15,7 @@ skills-watch hook session-start     print a notice when something is behind (rea
   --extra-root <dir> scan one more folder; repeatable
   --allow-host <host> let a skill's own record name one more host; repeatable, comma list, * for any
   --offline          answer from the cache only; never touch the network
+                     (a status line or hook then starts no background scan)
   --refresh          ask every upstream again, ignoring cached answers
   --no-plugins       skip the Claude Code / ZCode / Codex plugin registries
   --no-git           do not probe for a git repository around a skill
@@ -24,6 +25,8 @@ skills-watch hook session-start     print a notice when something is behind (rea
 `--strict` 让「有 skill 落后」时退出码为 1，适合 CI。默认退出码 0 只表示扫描跑完了。
 
 `statusline` 和 `hook session-start` 不等待扫描：读上一次结果的快照，快照超过 `--max-age`（默认 24 小时）就在后台重新扫一次。两者都从标准输入的 JSON 里取工作目录（Claude Code 状态栏给的是 `workspace.current_dir`，hook 给的是 `cwd`），也可以用 `--cwd` 指定。
+
+**快照按「工作目录 + 扫描范围」各存一份。** 范围就是一次扫描被要求的方式：`--targets`、`--root`、`--extra-root`、`--no-plugins`、`--no-git`、`--allow-host`。状态栏带 `--targets claude` 问，就读用 `--targets claude` 扫出来的快照；没有的话，它在后台起的扫描也带着同样的选项。**带 `--offline` 时不起后台扫描** —— 现在起的扫描可能联网，而 `--offline` 承诺过不会；已有的快照照常读。
 
 ### 接进 Claude Code 的状态栏 / 会话 hook
 

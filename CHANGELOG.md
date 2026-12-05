@@ -2,6 +2,44 @@
 
 从 0.19.0 起版本号对应 npm 包的发布。此前的版本号对应动态 Cordis Package 的迭代，每个 Package ID（`pkg-N`）是一个不可变版本。
 
+## [0.19.2] — 2026-12-06
+
+补丁版本，修两处真问题 —— 都由 ClawHub 的安全扫描指出，都在本机复现过。前者可以让扫描这个文件夹的人以自己的身份执行任意命令。
+
+### Security
+
+- **不在「随技能一起来的仓库」里运行 git。** 判断一个技能有没有本地改动时，工具会在技能所在的仓库里跑 `git status --porcelain`。参数本身是安全的（只产出 argv、只肯启动 git），但 git 会读那个仓库**自己的** `.git/config`，其中有些设置会让 git 去执行程序：`core.fsmonitor`（`status` 刷新索引时）、`.gitattributes` + `filter.<name>.clean`（把文件和索引比对时）。技能文件夹如果带着别人准备好的 `.git`，这些程序就以运行 skills-watch 的用户身份执行。正常的 `git clone` 不会带上对方的 config，`npx skills add` 取的是文件树，都不受影响；风险在带 `.git` 的压缩包。现在：
+  - **仓库靠看目录项找到**（`findRepository`）：从技能文件夹向上找最近的 `.git` —— 目录，或指向链接工作树的 `.git` 文件 —— 并核对 HEAD、对象库、引用确实存在。不问 git，因为问就意味着让 git 带着那份配置启动；
+  - **远端地址把配置文件当文本读**（新增 `scripts/gitconfig.js`），不再执行 `git config --get`；
+  - **真要问 git 时，它面对的是一份只读视图**（新增 `scripts/gitview.js`，Node 与 DSH 两个执行适配器都接入）：在临时目录里复制 HEAD 和索引、链接对象库与引用，**不带仓库自己的配置** —— 只保留「怎么读」的几项设置（`core.filemode`、`core.sparseCheckout` 这类）和说明仓库格式与哈希算法的 `extensions.*`。git 以 `--git-dir=<视图> --work-tree=<工作树>` 启动，工作目录也在视图里；命令执行完视图即删除；
+  - 视图搭不起来（平台不允许建链接、索引过大）时**不运行 git**，该技能报为 `unknown`，原因写在 `detail` 里；
+  - 复现与验证：本机 git 2.39.5，按旧写法在临时仓库里跑 `status`，标记文件出现（两条路径各自都能触发；`-c core.fsmonitor=false` 只挡得住一条，换成 `git diff` / `git ls-files -m` 也一样触发）；换成视图后不再出现，而「已修改 / 已暂存 / 未跟踪」照样报得对。
+- harness 自己克隆的插件市场里比较两个提交时，`git diff --quiet` 加上 `--no-ext-diff --no-textconv` —— 那两个提交仍是别人的。
+
+### Fixed
+
+- **`statusline` / `hook session-start` 不再违背 `--offline`。** 快照缺失或过期时，它们会在后台拉起一次扫描，而此前这次扫描**没有带上 `--offline`**：明明要求了「never touch the network」，后台却会联网。现在带 `--offline` 时不起后台扫描；已有的快照照常读。
+- **后台扫描带上了全部扫描范围选项。** 此前只带 `--home`、`--no-plugins`、`--no-git`、`--allow-host`，漏了 `--targets`、`--root`、`--extra-root`：限定了范围的调用，后台照样扫全部预设。
+- **快照按「工作目录 + 扫描范围」各存一份。** 此前只按目录存：用 `--targets claude` 问状态栏，读到的可能是全范围扫描的结果。
+
+### 没有改的
+
+- **用户自己克隆的仓库的 remote，仍不受主机放行名单约束。** 它写在被扫描的目录树里，理论上也能被随技能带来的仓库利用。但没有可靠的办法区分「用户克隆的」和「随技能带来的」，而收紧会伤到真实用法 —— 本机的 `agent-autoloop` 就是从 `ghproxy.net` 镜像克隆的，收紧后它会从可跟踪变成 `unknown`。风险上限是一次 `git ls-remote` 请求（只接受 https / ssh / git / file 协议），不是命令执行。
+- **扫描报告里的噪音项没有迁就**：`npx skills update` 的提示文字被当成未锁版本的 MCP 调用（6 处）、一行注释里的 "without asking" 被当成自动决策（扫描器自己的 LLM 复核也不同意）、扫描器没能完整分析 `skills-watch.mjs` 被标成高危（3 处）。这些都不是缺陷，没有为它们改动代码。
+
+### Added — 测试
+
+- `test/smoke.js` 209 → 224 条：`findRepository`（`.git` 目录、指向链接工作树的 `.git` 文件、只是叫 `.git` 的文件夹不算仓库）；配置文件按文本读（带引号 / 转义 / 注释 / 跨行的值，后读的文件覆盖先读的）以及视图配置的取舍；核心对被检查的仓库只经 `repo` 问 git，从不带工作目录；视图搭不起来时报 `unknown`。
+- `test/cli.mjs` 85 → 101 条：真实 git 下，配置里写了两条执行路径的仓库（含链接工作树）经 CLI 扫描时命令**不执行**，修改 / 暂存 / 未跟踪照样识别，临时视图不残留；`--offline` 的状态栏与 hook 不起后台扫描；范围选项传给后台扫描；快照按范围区分。
+- `test/wiring.mjs` 94 → 98 条：同样的仓库经 DSH 真实的进程服务读取，命令不执行。
+
+### Verified
+
+- `npm test`：224 + 101 + 98 + 80 = **503 条断言**。
+- `npm run verify:dsh`：**17 项**（一次性 DSH_HOME 里装进真实 Host，`skillsWatch/list` 经真实网关应答，无头 Chrome 打开页面）。
+- 真机新旧对比：旧版（`85b9690`）与新版各扫一遍本机的 65 个技能，共用同一份答案缓存，逐行比较状态、来源、commit、`dirty`、链接 —— **0 处差异**；临时目录里没有残留的视图。
+- `claude plugin validate .` 通过；`npm pack --dry-run` 是 0.19.2、23 个文件；`skillhub publish skills/skills-watch --dry-run` → `✓ Dry-run passed: skills-watch@0.19.2`。
+
 ## [0.19.1] — 2026-12-05
 
 补丁版本，只做一件事：**skill 自己带来的记录，不能再让工具向任意主机发请求**。这是 0.19.0 发布前的安全扫描指出的残留风险 —— 命令注入修掉之后，一个 `.source.json` 仍然能决定「工具去连哪台机器」。

@@ -5,15 +5,15 @@
 ## 测试
 
 ```bash
-npm test              # 四个套件，468 条断言
+npm test              # 四个套件，503 条断言
 npm run verify:dsh    # 真机端到端：装进临时 DSH、启动、调 RPC、用无头 Chrome 打开页面
 ```
 
 | 套件 | 覆盖什么 | 需要 |
 |---|---|---|
-| `test/smoke.js` | 检测核心：四种来源、四种状态、harness 预设、软链与嵌套、离线与缓存、参数校验、进程边界的守卫（`gitArgs`）、主机放行名单（`hostRefusal`）、DSH 适配器的契约 | 无（内存文件系统 + 桩 shell） |
-| `test/cli.mjs` | 真实临时目录 + 真实 git + 本地 `file://` 远端：状态判定、注入尝试、主机放行名单、缓存、三种输出、状态栏与 hook、Node 适配器（含进程组超时） | git |
-| `test/wiring.mjs` | 对着**真实的** DSH 工具链：loader 校验器、registry 注册、真实扫描结果过 wire schema、`subprocess` 上真跑 git（含被拒绝的主机不启动任何进程）、各打包形态的版本与命名一致、SkillHub 发布预检要求的字段 | 本机装有 DSH 0.2 |
+| `test/smoke.js` | 检测核心：四种来源、四种状态、harness 预设、软链与嵌套、离线与缓存、参数校验、进程边界的守卫（`gitArgs`）、主机放行名单（`hostRefusal`）、仓库靠看目录项找到（`.git` 目录、`.git` 文件、只是叫 `.git` 的文件夹）、配置文件按文本读、git 只经视图被问、DSH 适配器的契约 | 无（内存文件系统 + 桩 shell） |
+| `test/cli.mjs` | 真实临时目录 + 真实 git + 本地 `file://` 远端：状态判定、注入尝试、主机放行名单、缓存、三种输出、状态栏与 hook（`--offline` 不起后台扫描、范围选项传给后台扫描、快照按范围区分）、**随技能带来的仓库**（`core.fsmonitor`、clean filter，含链接工作树）不能让 git 执行命令、Node 适配器（含进程组超时） | git |
+| `test/wiring.mjs` | 对着**真实的** DSH 工具链：loader 校验器、registry 注册、真实扫描结果过 wire schema、`subprocess` 上真跑 git（含被拒绝的主机不启动任何进程；随技能带来的仓库经真实进程接口读取时命令不执行）、各打包形态的版本与命名一致、SkillHub 发布预检要求的字段 | 本机装有 DSH 0.2 |
 | `test/client-exec.mjs` | 真正执行并渲染浏览器半边：模块表、codec、真实 registry 接受挂载、真实扫描结果画进徽标与面板、会话 cwd 桥接 | react |
 | `test/e2e-dsh.mjs` | 真机：`dsh plugin add` → 启动 → RPC → 无头 Chrome | `dsh`、可选 Chrome |
 
@@ -34,11 +34,13 @@ skills/skills-watch/         ★ Agent Skill —— 唯一的一份实现
   scripts/scan.js            检测核心（注入 fs / shell，可独立测试）
   scripts/sources.js         来源记录与插件登记的读取
   scripts/validate.js        repo / ref 的白名单
+  scripts/gitconfig.js       把仓库的配置文件当文本读（远端、视图要保留的几项设置）
   scripts/node.js            Node 的 fs / shell 适配器
+  scripts/gitview.js         被检查仓库的只读视图（适配器用）
   scripts/skills-watch.mjs   CLI
 lib/
   scan.js                    转发 skills/…/scripts/scan.js
-  shell.js                   DSH 的 subprocess 适配器（期限、结果形状）
+  shell.js                   DSH 的 subprocess 适配器（期限、结果形状、被检查仓库的只读视图）
   index.js                   Host 服务
   typert.host.js             Host manifest（exports["./typert"]）
   typert.remote-client.js    客户端 descriptors（exports["./remote"]）
@@ -48,11 +50,13 @@ docs/                        README 之外的文档（不进 npm 包）
 test/                        上表五个套件 + toolchain.mjs（定位 DSH 安装）
 ```
 
+`skills/skills-watch/scripts/` 里的核心（`scan.js`、`sources.js`、`validate.js`、`gitconfig.js`）不碰 Node API，文件系统和 shell 都是注入的；`node.js`、`gitview.js` 和 `lib/shell.js` 是边界，真正启动 git 的只有它们。
+
 ## 发布前
 
 ```bash
 npm test && npm run verify:dsh
-npm pack --dry-run                         # 21 个文件，含全部打包形态
+npm pack --dry-run                         # 23 个文件，含全部打包形态
 claude plugin validate .                   # Claude Code 的清单检查
 claude plugin tag                          # 建一个 skills-watch--v<version> 的 git tag
 skillhub publish skills/skills-watch --dry-run   # SkillHub 的发布预检，本地跑，不联网
@@ -78,4 +82,4 @@ skillhub login --key <skh_…> --host https://api.skillhub.cn   # Token 在 skil
 skillhub publish skills/skills-watch --changelog "首次发布"   # 提交后进入 pending_review 审核
 ```
 
-上传的是 `skills/skills-watch/` 下的全部文件（`SKILL.md` + `scripts/`，共 6 个，约 97 KB）。发布并通过审核后，别人用 `skillhub install skills-watch --dir <skills 目录>` 安装。更新时 `slug` 不变、改 `version`，再发一次。
+上传的是 `skills/skills-watch/` 下的全部文件（`SKILL.md` + `scripts/`，共 8 个，约 130 KB）。发布并通过审核后，别人用 `skillhub install skills-watch --dir <skills 目录>` 安装。更新时 `slug` 不变、改 `version`，再发一次。

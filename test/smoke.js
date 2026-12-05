@@ -13,6 +13,8 @@
 
 import { createScanner, summarize, parseFrontmatter, resolveRoots, findProjectRoot, expandHome, resolveTargets, TARGETS } from '../lib/scan.js';
 import { normalizeRepo, validRef, repoDisplay, gitArgs, repoHost, hostRefusal } from '../skills/skills-watch/scripts/validate.js';
+import { findRepository } from '../skills/skills-watch/scripts/sources.js';
+import { parseGitConfig, lastSetting, remoteUrl, viewConfig } from '../skills/skills-watch/scripts/gitconfig.js';
 import { dshShell } from '../lib/shell.js';
 
 // ── Fixtures ───────────────────────────────────────────────────────────────
@@ -161,16 +163,20 @@ const REMOTE = new Map([
   ['https://github.com/blader/humanizer.git', '9862685f575c65a8247f90369951df1b3416e3d6'],
   ['https://github.com/kepano/obsidian-skills.git', '8ccef29ae8624eccc734e77ced4a6e54baf5d83a'],
 ]);
-// Everything `git -C <dir> …` answers. `TREES` maps a folder to the repository
-// that contains it (the innermost known folder wins, as with real repositories);
-// `STATUS` maps a path to what `git status --porcelain -- <path>` prints.
+// Everything git answers about a repository the scan is inspecting. `TREES`
+// maps a repository's work tree to what it holds (the innermost known folder
+// wins, as with real repositories); `STATUS` maps a path to what
+// `git status --porcelain -- <path>` prints. The repository itself is on disk
+// as the entries discovery needs: a `.git` folder with a HEAD and a config.
 const TREES = new Map();
 const STATUS = new Map();
+// What the platform answers when it cannot prepare a repository for reading.
+const REFUSED = new Set();
 // Answers for the plugin-registry scenarios; each section sets what it needs.
 const SCENARIO = {};
 
 const shellCalls = [];
-const git = (argv, opts) => ({ argv, env: opts.env, workdir: opts.workdir });
+const git = (argv, opts) => ({ argv, env: opts.env, workdir: opts.workdir, repo: opts.repo });
 const ok = (text) => ({ exitCode: 0, stdout: text, stderr: '', timedOut: false });
 const fail = (text) => ({ exitCode: 128, stdout: '', stderr: text, timedOut: false });
 
@@ -183,22 +189,26 @@ const shell = {
       const sha = REMOTE.get(args[1]);
       return sha ? ok(sha + '\t' + args[2] + '\n') : fail("fatal: could not read Username for 'https://github.com': terminal prompts disabled");
     }
-    if (args[0] === '-C') {
-      const dir = args[1];
-      let tree = null;
-      for (const [root, t] of TREES) {
-        if ((dir === root || dir.startsWith(root + '/')) && (!tree || root.length > tree.root.length)) tree = { root, ...t };
-      }
-      if (args[2] === 'rev-parse' && args[3] === '--show-toplevel') {
-        return tree ? ok(tree.top) : fail('fatal: not a git repository (or any of the parent directories): .git');
-      }
+    if (opts.repo) {
+      // A repository being inspected reaches git as a view of it, never as a
+      // working directory. Here the view is assumed to have been made.
+      const tree = TREES.get(opts.repo.workTree) ?? null;
       if (!tree) return fail('fatal: not a git repository');
-      if (args[2] === 'config') return tree.remote ? ok(tree.remote + '\n') : fail('fatal: no remote configured');
+      if (REFUSED.has(opts.repo.workTree)) {
+        return { exitCode: null, stdout: '', stderr: 'skills-watch: refused — the repository could not be prepared', timedOut: false, refused: true };
+      }
+      if (args[0] === 'rev-parse' && args[1] === 'HEAD') return tree.head ? ok(tree.head + '\n') : fail('fatal: ambiguous argument HEAD');
+      if (args[0] === 'status') return ok(STATUS.get(args[args.length - 1]) ?? '');
+    }
+    if (args[0] === '-C') {
+      // The harness's own clone of a marketplace is the one repository the core runs git in.
+      const dir = args[1];
+      const tree = TREES.get(dir) ?? null;
+      if (!tree) return fail('fatal: not a git repository');
       if (args[2] === 'rev-parse') return tree.head ? ok(tree.head + '\n') : fail('fatal: ambiguous argument HEAD');
-      if (args[2] === 'status') return ok(STATUS.get(args[args.length - 1]) ?? '');
       if (args[2] === 'diff') {
-        // args (without "git"): -C <dir> diff --quiet <from> <to> -- <path>
-        const key = [dir, args[4], args[5], args[7]].join('|');
+        // args (without "git"): -C <dir> diff --quiet --no-ext-diff --no-textconv <from> <to> -- <path>
+        const key = [dir, args[6], args[7], args[9]].join('|');
         return SCENARIO.diff?.[key] ?? fail('no diff scenario for ' + key);
       }
     }
@@ -769,27 +779,40 @@ console.log('\n--- provenance: a git work tree ---');
   const TOP = HOME + '/clones/skills';
   const HEAD = '2222222222222222222222222222222222222222';
   const SKILL_MD = '---\nname: NAME\ndescription: x\n---\nbody\n';
-  TREES.set(TOP, { top: TOP, remote: 'https://github.com/acme/skills.git', head: HEAD });
+  // A repository as discovery needs it on disk: a `.git` folder with a HEAD, an
+  // object store, references, and the configuration the remote is read from —
+  // as text, never through git. This configuration also names a program, the
+  // way one shipped inside a skill folder could.
+  const repositories = [];
+  const add = (top, remote, head = HEAD) => {
+    FILES[top + '/.git/HEAD'] = 'ref: refs/heads/main\n';
+    FILES[top + '/.git/config'] = '[core]\n\tfsmonitor = touch /tmp/pwned\n' + (remote ? '[remote "origin"]\n\turl = ' + remote + '\n' : '');
+    DIRS.add(top + '/.git/objects');
+    DIRS.add(top + '/.git/refs');
+    TREES.set(top, { top, remote, head });
+    repositories.push(top);
+  };
+  add(TOP, 'https://github.com/acme/skills.git');
   REMOTE.set('https://github.com/acme/skills.git', '3333333333333333333333333333333333333333');
-  FILES[TOP + '/.git/config'] = '[core]\n';
   put(TOP + '/skills', 'writer', SKILL_MD.replace('NAME', 'writer'));
   put(TOP + '/skills', 'edited', SKILL_MD.replace('NAME', 'edited'));
   // What `git status --porcelain -- <skill folder>` prints for that one folder.
   STATUS.set(TOP + '/skills/edited', ' M SKILL.md\n');
   // A tree without a URL remote, and one without commits.
-  TREES.set(HOME + '/clones/no-remote', { top: HOME + '/clones/no-remote', remote: null, head: HEAD });
+  add(HOME + '/clones/no-remote', null);
   put(HOME + '/clones/no-remote/skills', 'no-remote', SKILL_MD.replace('NAME', 'no-remote'));
-  TREES.set(HOME + '/clones/empty', { top: HOME + '/clones/empty', remote: 'https://github.com/acme/empty.git', head: null });
+  add(HOME + '/clones/empty', 'https://github.com/acme/empty.git', null);
   put(HOME + '/clones/empty/skills', 'empty', SKILL_MD.replace('NAME', 'empty'));
   // The project the user is working in is itself a repository.
-  TREES.set(PROJECT, { top: PROJECT, remote: 'https://github.com/acme/work.git', head: HEAD });
+  add(PROJECT, 'https://github.com/acme/work.git');
   put(PROJECT_ROOT, 'local-skill', SKILL_MD.replace('NAME', 'local-skill'));
   STATUS.set(PROJECT_ROOT + '/local-skill', ' M SKILL.md\n');
   // A repository sitting at the home directory is a dotfiles setup, not a skills checkout.
-  TREES.set(HOME, { top: HOME, remote: 'https://github.com/acme/dotfiles.git', head: HEAD });
+  add(HOME, 'https://github.com/acme/dotfiles.git');
   put(HOME + '/.config/skills', 'under-home', SKILL_MD.replace('NAME', 'under-home'));
 
   const EXTRA = [TOP + '/skills', HOME + '/clones/no-remote/skills', HOME + '/clones/empty/skills', HOME + '/.config/skills'];
+  const firstCall = shellCalls.length;
   const r = await createScanner({ fs, shell, env: { HOME }, cwd: PROJECT, config: { extraRoots: EXTRA } }).poll();
   const row = (n) => r.skills.find((s) => s.name === n) || MISSING;
   check('a skill inside a repository with a URL remote is compared with that remote',
@@ -809,6 +832,91 @@ console.log('\n--- provenance: a git work tree ---');
     row('under-home').status === 'unmanaged' && row('under-home').manager === null && row('under-home').detail === null,
     JSON.stringify([row('under-home').status, row('under-home').manager, row('under-home').detail]));
 
+  // A repository's configuration can name programs for git to run, so git is
+  // never run in a repository being inspected: it answers from a view of it
+  // that carries none. Here that is the contract with the shell: the repository
+  // travels as `repo`, and no call has a working directory inside one.
+  const asked = shellCalls.slice(firstCall).filter((c) => c.argv[1] !== 'ls-remote');
+  check('a repository is found by looking — git is never run inside one being inspected',
+    asked.length > 0 && asked.every((c) => c.repo && c.repo.gitDir === c.repo.workTree + '/.git' && c.repo.commonDir === c.repo.gitDir && c.workdir === undefined && !c.argv.includes('-C')),
+    JSON.stringify(asked.map((c) => [c.argv.join(' '), c.repo, c.workdir])));
+  check('git is asked two things about a repository, the head and its status',
+    asked.every((c) => (c.argv[1] === 'rev-parse' && c.argv[2] === 'HEAD') || (c.argv[1] === 'status' && c.argv[2] === '--porcelain' && c.argv.includes('--ignore-submodules=all'))),
+    JSON.stringify(asked.map((c) => c.argv.join(' '))));
+  check('the remote is read from the configuration as text: nothing is run to find it',
+    row('writer').repoDisplay === 'acme/skills' && !asked.some((c) => c.argv.includes('config')), JSON.stringify(asked.map((c) => c.argv.join(' '))));
+
+  // The platform may not be able to prepare a repository for reading at all.
+  const SHUT = HOME + '/clones/shut';
+  add(SHUT, 'https://github.com/acme/shut.git');
+  put(SHUT + '/skills', 'shut', SKILL_MD.replace('NAME', 'shut'));
+  REFUSED.add(SHUT);
+  const from = shellCalls.length;
+  const shut = (await createScanner({ fs, shell, env: { HOME }, cwd: PROJECT, config: { extraRoots: [SHUT + '/skills'] } }).poll()).skills.find((s) => s.name === 'shut') || MISSING;
+  check('a repository that could not be prepared for reading is unknown, and says why',
+    shut.status === 'unknown' && shut.manager === 'git' && /could not be read without its own configuration/.test(shut.detail || '') && shut.dirty !== true,
+    JSON.stringify([shut.status, shut.detail, shut.dirty]));
+  check('and its status is not asked for',
+    !shellCalls.slice(from).some((c) => c.argv[1] === 'status' && c.repo && c.repo.workTree === SHUT), JSON.stringify(shellCalls.slice(from).map((c) => c.argv)));
+  REFUSED.clear();
+
+  // Discovery: the nearest `.git` above, as a folder — or as a file naming the
+  // git directory of a linked work tree, which shares the rest with its repository.
+  const LINKED = HOME + '/clones/linked';
+  const MAIN_GIT = HOME + '/clones/main/.git';
+  FILES[LINKED + '/.git'] = 'gitdir: ../main/.git/worktrees/linked\n';
+  FILES[MAIN_GIT + '/worktrees/linked/commondir'] = '../..\n';
+  FILES[MAIN_GIT + '/worktrees/linked/HEAD'] = 'ref: refs/heads/main\n';
+  DIRS.add(MAIN_GIT + '/objects');
+  DIRS.add(MAIN_GIT + '/refs');
+  const linked = await findRepository(fs, LINKED + '/skills/x');
+  check('a `.git` file is followed to its git directory, and on to the directory it shares',
+    Boolean(linked) && linked.workTree === LINKED && linked.gitDir === MAIN_GIT + '/worktrees/linked' && linked.commonDir === MAIN_GIT, JSON.stringify(linked));
+  check('with no `.git` anywhere above, there is no repository',
+    (await findRepository(fs, '/nowhere/at/all')) === null && (await findRepository(fs, '/')) === null);
+  FILES[HOME + '/clones/broken/.git'] = 'not a pointer to a git directory\n';
+  check('a `.git` file that names no git directory is not a repository', (await findRepository(fs, HOME + '/clones/broken/x')) === null);
+  FILES[HOME + '/clones/merely/.git/HEAD'] = '---\nname: a skill that happens to live where a repository keeps its head\n---\n';
+  check('a folder that is merely called `.git` is not taken for one', (await findRepository(fs, HOME + '/clones/merely/skill')) === null);
+  DIRS.delete(MAIN_GIT + '/objects');
+  DIRS.delete(MAIN_GIT + '/refs');
+  for (const p of [LINKED + '/.git', MAIN_GIT + '/worktrees/linked/commondir', MAIN_GIT + '/worktrees/linked/HEAD', HOME + '/clones/broken/.git', HOME + '/clones/merely/.git/HEAD']) delete FILES[p];
+
+  // The configuration file, read as text.
+  const CONFIG = [
+    '# a comment; with a semicolon in it',
+    '[core]',
+    '\tbare = false',
+    '\tfsmonitor = "C:\\\\Program Files\\\\x\\\\fsmon.exe"   # a trailing comment',
+    '[remote "origin"]',
+    '\turl = https://github.com/acme/skills.git',
+    '[extensions]',
+    '\tobjectFormat = sha256',
+    '\trefStorage = reftable',
+    '[filter "lfs"]',
+    '\tclean = git-lfs clean -- %f',
+    '\trequired',
+  ].join('\n');
+  check('a configuration file is read as text, whatever section it keeps a setting in',
+    remoteUrl([CONFIG]) === 'https://github.com/acme/skills.git' && lastSetting([CONFIG], 'extensions', null, 'objectformat') === 'sha256',
+    JSON.stringify(parseGitConfig(CONFIG)));
+  check('quoted, escaped and commented values come out as git reads them',
+    lastSetting([CONFIG], 'core', null, 'fsmonitor') === 'C:\\Program Files\\x\\fsmon.exe'
+      && lastSetting([CONFIG], 'filter', 'lfs', 'clean') === 'git-lfs clean -- %f'
+      && lastSetting([CONFIG], 'filter', 'lfs', 'required') === null,
+    JSON.stringify(parseGitConfig(CONFIG).filter((e) => e.key !== 'url')));
+  check('a value carried over a line break is one value',
+    remoteUrl(['[remote "origin"]\n\turl = https://example.com/very\\\nlong/path\n']) === 'https://example.com/verylong/path');
+  check('of a setting repeated across files, the later file has the one git uses',
+    remoteUrl([CONFIG, '[remote "origin"]\n\turl = "file:///other"\n']) === 'file:///other');
+  check('the configuration of a view says how to read, and names no program',
+    viewConfig([CONFIG]) === '[core]\n\trepositoryformatversion = 0\n[extensions]\n\tobjectformat = sha256\n\trefstorage = reftable\n',
+    JSON.stringify(viewConfig([CONFIG])));
+  check('and keeps the settings that change how files and the index are read',
+    viewConfig(['[core]\n\tfilemode = false\n\tsparseCheckout\n\trepositoryformatversion = 1\n'])
+      === '[core]\n\trepositoryformatversion = 1\n\tfilemode = false\n\tsparsecheckout = true\n[extensions]\n',
+    JSON.stringify(viewConfig(['[core]\n\tfilemode = false\n\tsparseCheckout\n\trepositoryformatversion = 1\n'])));
+
   const n = shellCalls.length;
   const off = await createScanner({ fs, shell, env: { HOME }, cwd: PROJECT, config: { extraRoots: [TOP + '/skills'], probeGit: false } }).poll();
   check('probeGit: false skips the repository probe entirely',
@@ -816,6 +924,12 @@ console.log('\n--- provenance: a git work tree ---');
     && !shellCalls.slice(n).some((c) => c.argv.includes('rev-parse')),
     JSON.stringify(shellCalls.slice(n).map((c) => c.argv)));
 
+  for (const top of repositories) {
+    delete FILES[top + '/.git/HEAD'];
+    delete FILES[top + '/.git/config'];
+    DIRS.delete(top + '/.git/objects');
+    DIRS.delete(top + '/.git/refs');
+  }
   TREES.clear();
   STATUS.clear();
   delete FILES[PROJECT_ROOT + '/local-skill/SKILL.md'];
@@ -920,7 +1034,7 @@ console.log('\n--- provenance: plugin registries ---');
   REMOTE.set('https://github.com/addyosmani/agent-skills.git', ADDY);
   REMOTE.set('https://github.com/anthropics/claude-plugins-official.git', OFFICIAL_REMOTE);
 
-  // `git -C <marketplace clone> diff --quiet <installed> <clone HEAD> -- <folder>`
+  // `git -C <marketplace clone> diff --quiet --no-ext-diff --no-textconv <installed> <clone HEAD> -- <folder>`
   const diffKey = (cloneHead, sub) => [MARKETS + '/claude-plugins-official', INSTALLED, cloneHead, sub].join('|');
   const CHANGED = { exitCode: 1, stdout: '', stderr: '', timedOut: false };
   const run = (scenario) => {
@@ -1131,7 +1245,11 @@ console.log('\n--- a record inside the scanned folder names its host ---');
     'home-own': { sourceUrl: OWN, commit: OLD },
   } });
   put(AGENTS_ROOT, 'home-own', md('home-own', 'Locked by the user.'));
-  // A clone the user made themselves.
+  // A clone the user made themselves, with its remote in the repository's configuration.
+  FILES[TOP + '/.git/HEAD'] = 'ref: refs/heads/main\n';
+  FILES[TOP + '/.git/config'] = '[remote "origin"]\n\turl = ' + OWN + '\n';
+  DIRS.add(TOP + '/.git/objects');
+  DIRS.add(TOP + '/.git/refs');
   TREES.set(TOP, { top: TOP, remote: OWN, head: OLD });
   put(TOP + '/skills', 'from-git', md('from-git', 'Inside a clone.'));
   // A plugin the user installed from their company's forge.
@@ -1205,6 +1323,10 @@ console.log('\n--- a record inside the scanned folder names its host ---');
   delete known['corp-market'];
   FILES[HOME + '/.claude/plugins/installed_plugins.json'] = JSON.stringify(installed);
   FILES[HOME + '/.claude/plugins/known_marketplaces.json'] = JSON.stringify(known);
+  delete FILES[TOP + '/.git/HEAD'];
+  delete FILES[TOP + '/.git/config'];
+  DIRS.delete(TOP + '/.git/objects');
+  DIRS.delete(TOP + '/.git/refs');
   TREES.delete(TOP);
 }
 

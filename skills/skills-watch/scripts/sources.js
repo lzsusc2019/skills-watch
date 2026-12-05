@@ -10,14 +10,17 @@
 //
 //   .source.json        beside SKILL.md — skills-watch's own convention
 //   .skill-lock.json    written by the `skills` CLI (npx skills add)
-//   a git work tree     the skill lives inside a repository that has a remote
+//   a git work tree     the skill lives inside a repository that has a remote;
+//                       found by looking, and read by git through a view of it
+//                       that carries none of its configuration
 //   a plugin registry   the harness's own record of an installed plugin
 //
 // Pure like scan.js: `fs` and `shell` are injected, and the shell takes an argv,
 // never a string — nothing in here builds a command line.
 
-import { join, dirname, basename } from 'node:path';
+import { join, dirname, basename, isAbsolute, resolve } from 'node:path';
 import { normalizeRepo, isSha, str } from './validate.js';
+import { remoteUrl } from './gitconfig.js';
 
 /**
  * Environment for every git call. `GIT_TERMINAL_PROMPT=0`: a missing or private
@@ -105,24 +108,29 @@ export { realpathOf };
 // ── shell helper ──────────────────────────────────────────────────────────
 
 /**
- * Run git and return its trimmed stdout, or null for any failure — a timeout, a
- * non-zero exit, a directory that is not a repository, or a platform that
- * refused the arguments. Probing is a question, so "no" is a normal answer.
+ * Ask git about a repository the scan is inspecting.
+ *
+ * The repository travels as `repo`, never as a working directory: the shell
+ * adapters answer from a view of it that carries none of its configuration, and
+ * git is not run inside it (see `findRepository` for why).
  *
  * @param {object} shell - `{ run(argv, options) }`.
  * @param {string[]} args - git arguments, without the `git` word.
- * @param {string} [cwd] - working directory for the call.
- * @returns {Promise<string|null>}
+ * @param {{gitDir: string, commonDir: string, workTree: string}} repo
+ * @returns {Promise<{stdout: string|null, refused: boolean}>} trimmed stdout, or
+ *   null for any failure — a timeout, a non-zero exit, a platform that refused
+ *   the arguments. Probing is a question, so "no" is a normal answer;
+ *   `refused` says that the failure was the adapter's, not the repository's.
  */
-export async function gitOutput(shell, args, cwd) {
+export async function askGit(shell, args, repo) {
   let res;
   try {
-    res = await shell.run(['git', ...args], { workdir: cwd, timeoutMs: GIT_TIMEOUT_MS, env: GIT_ENV });
+    res = await shell.run(['git', ...args], { repo, timeoutMs: GIT_TIMEOUT_MS, env: GIT_ENV });
   } catch {
-    return null;
+    return { stdout: null, refused: false };
   }
-  if (!res || res.timedOut || res.exitCode !== 0) return null;
-  return typeof res.stdout === 'string' ? res.stdout.trim() : null;
+  if (!res || res.timedOut || res.exitCode !== 0) return { stdout: null, refused: Boolean(res && res.refused === true) };
+  return { stdout: typeof res.stdout === 'string' ? res.stdout.trim() : null, refused: false };
 }
 
 // ── 1. .source.json ───────────────────────────────────────────────────────
@@ -192,6 +200,86 @@ export function lockFromProject(row, locks) {
 
 // ── 3. a git work tree ────────────────────────────────────────────────────
 
+/** What is at a path: `file`, `directory`, `other` — or undefined when there is nothing. */
+async function typeOf(fs, p) {
+  if (typeof fs.stat !== 'function') return undefined;
+  return (await fs.stat(await fs.resolve(p)))?.type;
+}
+
+/** The git directory a `.git` file or a `commondir` file names, relative to the folder that holds the file. */
+async function namedDirectory(fs, file, relativeTo) {
+  const text = await readText(fs, file);
+  const named = typeof text === 'string' ? text.trim() : '';
+  if (!named) return null;
+  return isAbsolute(named) ? resolve(named) : resolve(relativeTo, named);
+}
+
+/**
+ * Whether a folder is a git directory, by what git requires of one before it
+ * will call a folder a repository: a head, an object store, and references. A
+ * folder that is merely called `.git` — one a skill happens to live under — is
+ * not one.
+ */
+async function isGitDirectory(fs, gitDir, commonDir) {
+  const head = await readText(fs, join(gitDir, 'HEAD'));
+  if (typeof head !== 'string' || !/^(?:ref:[ \t]*refs\/|[0-9a-f]{40}(?:[0-9a-f]{24})?$)/i.test(head.trim())) return false;
+  if ((await typeOf(fs, join(commonDir, 'objects'))) !== 'directory') return false;
+  return (await typeOf(fs, join(commonDir, 'refs'))) === 'directory' || (await typeOf(fs, join(commonDir, 'reftable'))) === 'directory';
+}
+
+/**
+ * The repository that contains `dir`: the nearest `.git` above it, the way git
+ * finds one — but by looking, not by asking.
+ *
+ * Asking means running git with that repository's own configuration in effect,
+ * and a skill folder can arrive with a repository in it whose configuration
+ * makes git run a program (`core.fsmonitor`, `filter.<name>.clean`). So the
+ * repository is found from directory entries alone, and the first git command
+ * that touches it already sees a view of it without that configuration.
+ *
+ * What git does when it is merely asked to read — honour `GIT_DIR`, stop at a
+ * filesystem boundary — is not imitated: none of it can matter to a folder
+ * that is only being looked at.
+ *
+ * @param {object} fs
+ * @param {string} dir - a folder, as a physical path.
+ * @returns {Promise<{gitDir: string, commonDir: string, workTree: string}|null>}
+ */
+export async function findRepository(fs, dir) {
+  let workTree = dir;
+  for (;;) {
+    const dotGit = join(workTree, '.git');
+    const type = await typeOf(fs, dotGit);
+    // The usual shape: the repository is the folder that holds `.git`.
+    if (type === 'directory') {
+      return (await isGitDirectory(fs, dotGit, dotGit)) ? { gitDir: dotGit, commonDir: dotGit, workTree } : null;
+    }
+    // A `.git` file names the git directory of a linked work tree or a
+    // submodule, which shares the rest with the repository it belongs to.
+    if (type === 'file') {
+      const text = await readText(fs, dotGit);
+      const named = typeof text === 'string' ? text.match(/^\s*gitdir:[ \t]*(\S.*?)[ \t]*$/m) : null;
+      if (!named) return null;
+      const gitDir = isAbsolute(named[1]) ? resolve(named[1]) : resolve(workTree, named[1]);
+      if ((await typeOf(fs, gitDir)) !== 'directory') return null;
+      const commonDir = (await namedDirectory(fs, join(gitDir, 'commondir'), gitDir)) ?? gitDir;
+      return (await isGitDirectory(fs, gitDir, commonDir)) ? { gitDir, commonDir, workTree } : null;
+    }
+    // Something else called `.git` is not a repository, and neither is anything above it.
+    if (type === 'other') return null;
+    const parent = dirname(workTree);
+    if (parent === workTree) return null;
+    workTree = parent;
+  }
+}
+
+/** The URL of the repository's `origin`, read from the configuration files as text: a repository's configuration is not run to be read. */
+async function originOf(fs, repo) {
+  // Only a repository that splits its configuration keeps a part of it in the work tree's own git directory.
+  const own = repo.gitDir === repo.commonDir ? null : await readText(fs, join(repo.gitDir, 'config.worktree'));
+  return remoteUrl([await readText(fs, join(repo.commonDir, 'config')), own]);
+}
+
 /**
  * Describe the git repository that contains `dir`, or return null when there is
  * none worth comparing with.
@@ -205,32 +293,44 @@ export function lockFromProject(row, locks) {
  * skill folder has local modifications.
  *
  * @param {object} shell - `{ run(argv, options) }`.
+ * @param {object} fs
  * @param {string} dir - the skill folder.
  * @param {{home: string, projectRoot: string|null, memo: Map}} ctx
- * @returns {Promise<{top: string, remote: string|null, head: string|null, dirty: boolean, inProject: boolean}|null>}
+ * @returns {Promise<{top: string, remote: string|null, head: string|null, dirty: boolean, inProject: boolean, reason?: string}|null>}
  */
-export async function gitWorkTree(shell, dir, ctx) {
+export async function gitWorkTree(shell, fs, dir, ctx) {
+  // git starts from where the folder physically is; so does this.
+  const physical = (await realpathOf(fs, dir)) ?? dir;
   // Every folder is asked for itself: skills are often one clone each, sitting
   // inside a folder that is itself a repository, and the innermost one wins.
-  const top = await gitOutput(shell, ['-C', dir, 'rev-parse', '--show-toplevel'], dir);
+  const repo = await findRepository(fs, physical);
+  if (!repo) return null;
+  const top = repo.workTree;
   // git prints physical paths; compare against the home directory's physical path.
-  if (!top || under(ctx.realHome ?? ctx.home, top)) return null;
+  if (under(ctx.realHome ?? ctx.home, top)) return null;
   // The remote and the commit are facts about the repository, so they are asked
   // once per repository and shared by every skill it holds. Whether THIS skill's
   // folder has local modifications is a fact about the folder, so it is not.
-  let base = ctx.memo.get(top);
+  let base = ctx.memo.get(repo.commonDir);
   if (base === undefined) {
-    const remoteUrl = await gitOutput(shell, ['-C', top, 'config', '--get', 'remote.origin.url'], top);
-    const head = await gitOutput(shell, ['-C', top, 'rev-parse', 'HEAD'], top);
-    base = { remote: remoteUrl ? normalizeRepo(remoteUrl) : null, head: isSha(head) ? head.toLowerCase() : null };
-    ctx.memo.set(top, base);
+    const origin = await originOf(fs, repo);
+    const head = await askGit(shell, ['rev-parse', 'HEAD'], repo);
+    base = {
+      remote: origin ? normalizeRepo(origin) : null,
+      head: isSha(head.stdout) ? head.stdout.toLowerCase() : null,
+      // Not a repository git could not read: one the platform would not let it read as it is.
+      reason: head.refused ? 'the repository could not be read without its own configuration' : null,
+    };
+    ctx.memo.set(repo.commonDir, base);
   }
   let dirty = false;
-  try {
-    const status = await shell.run(['git', '-C', top, 'status', '--porcelain', '--', dir], { workdir: top, timeoutMs: GIT_TIMEOUT_MS, env: GIT_ENV });
-    dirty = Boolean(status && status.exitCode === 0 && typeof status.stdout === 'string' && status.stdout.trim().length > 0);
-  } catch {
-    dirty = false;
+  if (!base.reason) {
+    try {
+      const status = await shell.run(['git', 'status', '--porcelain', '--ignore-submodules=all', '--', physical], { repo, timeoutMs: GIT_TIMEOUT_MS, env: GIT_ENV });
+      dirty = Boolean(status && status.exitCode === 0 && typeof status.stdout === 'string' && status.stdout.trim().length > 0);
+    } catch {
+      dirty = false;
+    }
   }
   return {
     top,
@@ -238,6 +338,7 @@ export async function gitWorkTree(shell, dir, ctx) {
     head: base.head,
     dirty,
     inProject: Boolean(ctx.projectRoot) && under(dir, ctx.projectRoot) && under(ctx.projectRoot, top),
+    ...(base.reason ? { reason: base.reason } : {}),
   };
 }
 
@@ -387,12 +488,40 @@ function subPath(p) {
   return s.length > 0 ? s : null;
 }
 
-/** `git diff --quiet A B -- path`: true when the path changed, false when it did not, null when git could not tell. */
+/**
+ * The commit the harness's own clone of a marketplace is at.
+ *
+ * That clone is the user's — the harness made it, from a marketplace the user
+ * added — so git is run in it, which is not done for a repository a skill
+ * folder arrived with (`gitWorkTree`).
+ *
+ * @returns {Promise<string|null>}
+ */
+async function cloneHead(shell, dir) {
+  let res;
+  try {
+    res = await shell.run(['git', '-C', dir, 'rev-parse', 'HEAD'], { workdir: dir, timeoutMs: GIT_TIMEOUT_MS, env: GIT_ENV });
+  } catch {
+    return null;
+  }
+  if (!res || res.timedOut || res.exitCode !== 0) return null;
+  return typeof res.stdout === 'string' ? res.stdout.trim() : null;
+}
+
+/**
+ * `git diff --quiet A B -- path`: true when the path changed, false when it did
+ * not, null when git could not tell.
+ *
+ * The repository here is the harness's own clone of a marketplace — the user's,
+ * not a skill folder's — so git is run in it. The two commits compared are
+ * still someone else's: no diff driver or textconv filter of theirs is given
+ * the chance to run.
+ */
 async function pathChanged(shell, repo, from, to, path) {
   if (!isSha(from) || !isSha(to)) return null;
   let res;
   try {
-    res = await shell.run(['git', '-C', repo, 'diff', '--quiet', from, to, '--', path], { workdir: repo, timeoutMs: GIT_TIMEOUT_MS, env: GIT_ENV });
+    res = await shell.run(['git', '-C', repo, 'diff', '--quiet', '--no-ext-diff', '--no-textconv', from, to, '--', path], { workdir: repo, timeoutMs: GIT_TIMEOUT_MS, env: GIT_ENV });
   } catch {
     return null;
   }
@@ -465,9 +594,7 @@ export async function pluginStaleness(p, tools) {
       ? { ...base, status: 'up_to_date', detail: null }
       : { ...base, status: 'behind', detail: null };
   }
-  const local = p.marketplaceDir
-    ? await gitOutput(tools.shell, ['-C', p.marketplaceDir, 'rev-parse', 'HEAD'], p.marketplaceDir)
-    : null;
+  const local = p.marketplaceDir ? await cloneHead(tools.shell, p.marketplaceDir) : null;
   if (!local) {
     return { ...base, status: 'unknown', detail: 'cannot tell whether this plugin changed — the marketplace clone is not available' };
   }
